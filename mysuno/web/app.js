@@ -1024,7 +1024,9 @@ const fitForms = () => { fitForm("create"); fitForm("cover"); };
 /* Примерное время счёта, с: на каждую секунду песни — постоянная часть (LM, декодер, оценка) и цена шага диффузии.
    Замеры на RTX 5070 Ti; на другой видеокарте числа другие, но порядок тот же. */
 function estimateSeconds(kind, caps, { duration, batch, steps }) {
-  const [base, step] = caps.flash ? [0.36, 0.0092] : [kind === "cover" ? 0.11 : 0.065, caps.turbo ? 0.0013 : 0.0024];
+  if (caps.flash && steps > 30) steps = (steps + 1) / 2;   // дальше Flash считает солвером ab3: один вызов модели на шаг, а не два (flash.sampler)
+  const wsl = S.engine && S.engine.plan && S.engine.plan.flash_engine === "wsl";
+  const [base, step] = caps.flash ? (wsl ? [0.185, 0.0047] : [0.36, 0.0092]) : [kind === "cover" ? 0.11 : 0.065, caps.turbo ? 0.0013 : 0.0024];
   return duration * batch * (base + step * steps);
 }
 
@@ -1053,7 +1055,7 @@ function modelWarnings(kind, caps) {
   }
 
   if (want > caps.maxSteps) out.push(`Выбрано шагов: ${want}, но ${label} делает не больше ${caps.maxSteps} — будет ${caps.maxSteps}`);
-  if (caps.flash && steps > 32) out.push(`Шагов: ${steps}. ${label} рассчитана на 16: звук рендерится дольше, а выигрыш в качестве не гарантирован`);
+  if (caps.flash && steps > 32) out.push(`Шагов: ${steps}. ${label} рассчитана на 16: по замерам звук почти не меняется, а ждать дольше`);
   else if (caps.flash && steps < 8) out.push(`Шагов: ${steps}. ${label} рассчитана на 16, при таком числе звук может выйти грубым`);
   else if (caps.turbo && steps < 8) out.push(`Шагов: ${steps}. ${label} обучена ровно на 8, при меньшем числе звук может выйти грубым`);
   else if (!caps.flash && !caps.turbo && steps < 32) out.push(`Шагов: ${steps}. Для ${label} рекомендуется 32–64, при меньшем числе звук может выйти сырым`);
@@ -1541,6 +1543,9 @@ function genText(p) {
   const a = p.generation && p.generation.ace;
   if (!a) return "";
   const parts = [`шагов ${a.inference_steps}`];
+  if (/^(ab3|midpoint)$/.test(a.sampler || "")) parts.push(`солвер ${a.sampler}`);
+  if (a.engine === "wsl") parts.push("движок WSL2");
+  if (a.loops) parts.push(`проходов LM ${a.loops}`);
   if (a.guidance_scale !== undefined) parts.push(`guidance ${a.guidance_scale}`, `shift ${a.shift}`);   // у Flash их нет
   if (a.thinking) parts.push(`CFG LM ${a.lm_cfg_scale}`, `температура LM ${a.lm_temperature}`);
   const bpm = posNum(a.bpm) || posNum(a.cot_bpm), key = realKey(a.keyscale) || realKey(a.cot_keyscale);
@@ -2553,14 +2558,16 @@ async function restoreUiState() {
 const SETTING_FIELDS = {
   device: "#s-device", dit_model: "#s-dit", lm_model: "#s-lm", lm_backend: "#s-backend",
   offload: "#s-offload", quantization: "#s-quant", audio_format: "#s-format", max_duration: "#s-maxdur",
+  flash_loops: "#s-loops", flash_engine: "#s-flashEngine",
 };
+const NUMBER_SETTINGS = new Set(["max_duration", "flash_loops"]);
 const SETTING_CHECKS = { translate: "#s-translate", fast_lm: "#s-fastlm", preload: "#s-preload" };
 
 /* Настройки движка под выбранную (ещё не сохранённую) модель: Flash считает только на видеокарте, а LM, её бэкенд и
    квантование нужны ей лишь для каверов; без LM не нужны её бэкенд и ускоренный декодер */
 function fitSettings() {
   const flash = $("#s-dit").value === FLASH, noLm = $("#s-lm").value === "none";
-  $("#s-flashHint").hidden = !flash;
+  $("#s-flashHint").hidden = $("#s-loopsField").hidden = $("#s-flashEngineField").hidden = !flash;
   $$("#settingsForm .cover-only").forEach((el) => (el.hidden = !flash));
   $("#s-backendField").hidden = noLm;
   $("#s-fastlmField").hidden = noLm && !flash;
@@ -2598,9 +2605,11 @@ function renderEngineInfo() {
   const labels = { unloaded: "не загружены", loading: "загружаются…", ready: "готовы", error: "ошибка" };
   $("#engineInfo").innerHTML = `Состояние: <b>${esc(labels[e.state] || e.state)}</b>` +
     (p ? `<br>Устройство <code>${esc(p.device)}</code> · DiT <code>${esc(p.dit)}</code> · LM <code>${esc(p.lm || "выкл.")}</code>` +
-      `<br>Бэкенд LM <code>${esc(p.backend)}</code>${p.lm ? ` · ускоренный декодер <code>${p.fast_lm ? "да" : "нет"}</code>` : ""}` +
+      `<br>Бэкенд LM <code>${esc(p.backend)}</code>${p.lm ? ` · ускоренный декодер <code>${p.fast_lm || p.flash_engine === "wsl" ? "да" : "нет"}</code>` : ""}` +
+      (p.flash_loops ? ` · проходов <code>${p.flash_loops}</code> · движок <code>${p.flash_engine === "wsl" ? "WSL2" : "Windows"}</code>` : "") +
       ` · offload <code>${p.offload ? "да" : "нет"}</code> · квантование <code>${esc(p.quant || "нет")}</code>` : "") +
     (e.load_seconds ? `<br>Загрузка ${e.load_seconds} с${e.warmup_seconds ? `, прогрев ${e.warmup_seconds} с` : ""}` : "") +
+    (p && p.flash_note ? `<br><span style="color:var(--bad)">WSL2 не запустилась, работает вариант для Windows. ${esc(p.flash_note)}</span>` : "") +
     (e.error ? `<br><span style="color:var(--bad)">${esc(e.error)}</span>` : "");
 }
 
@@ -2609,7 +2618,7 @@ $("#settingsForm").addEventListener("submit", async (e) => {
   const msg = $("#settingsMsg");
   const patch = {};
   for (const [k, sel] of Object.entries(SETTING_CHECKS)) patch[k] = $(sel).checked;
-  for (const [k, sel] of Object.entries(SETTING_FIELDS)) patch[k] = k === "max_duration" ? Number($(sel).value) : $(sel).value;
+  for (const [k, sel] of Object.entries(SETTING_FIELDS)) patch[k] = NUMBER_SETTINGS.has(k) ? Number($(sel).value) : $(sel).value;
   try {
     S.settings = await api("/settings", { method: "PUT", body: patch });
     $("#f-duration").max = S.settings.max_duration;

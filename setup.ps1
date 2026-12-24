@@ -1,9 +1,11 @@
 # MySuno bootstrap (idempotent, no admin rights needed).
-# Usage:  powershell -ExecutionPolicy Bypass -File setup.ps1 [-SkipModels] [-Flash]
+# Usage:  powershell -ExecutionPolicy Bypass -File setup.ps1 [-SkipModels] [-Flash] [-FlashWsl]
 #   -Flash  also install ACE Music V1 Flash (separate environment + ~10 GB of weights).
 #           Its weights are under the ACE Music v1 Flash Community License: read vendor\ACE-Music-V1-Flash\models\LICENSE.
+#   -FlashWsl  also run Flash in WSL2 (vLLM + Triton, about twice as fast; ~7 GB of downloads). Needs -Flash installed and
+#           WSL2 with Ubuntu 24.04:  wsl --install -d Ubuntu-24.04  (as administrator, then restart).
 # Re-running it after an update brings the libraries to the versions in requirements\*.lock.
-param([switch]$SkipModels, [switch]$Flash)
+param([switch]$SkipModels, [switch]$Flash, [switch]$FlashWsl)
 $ErrorActionPreference = "Stop"
 $Root   = $PSScriptRoot
 $PyHome = Join-Path $Root "python"
@@ -95,6 +97,21 @@ if ($Flash) {
         & "$FlashDir\.venv\Scripts\python.exe" -c $code $FlashModel "$FlashDir\models"
         if ($LASTEXITCODE -ne 0) { throw "Flash model download failed (is Hugging Face reachable? try a VPN)" }
     }
+}
+
+# Optional: the same Flash in WSL2, where vLLM and Triton are available
+if ($FlashWsl) {
+    $distro = "Ubuntu-24.04"
+    $env:WSL_UTF8 = "1"
+    if (-not (Test-Path "$FlashDir\models\dit\weights.safetensors")) { throw "Install Flash first: setup.ps1 -Flash" }
+    if (-not ((wsl.exe -l -q) -contains $distro)) { throw "WSL2 with $distro is missing. Run as administrator: wsl --install -d $distro" }
+    Write-Host "[FlashWsl] Installing a C compiler in $distro (Triton builds its kernels with it) ..."
+    wsl.exe -d $distro -u root --exec sh -c "apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends gcc libc6-dev python3-dev curl"
+    if ($LASTEXITCODE -ne 0) { throw "installing gcc in $distro failed" }
+    Write-Host "[FlashWsl] Installing vLLM, Triton and the INT8 language model ..."
+    $unix = (wsl.exe -d $distro --exec wslpath -a ($Root -replace '\\', '/')).Trim()
+    wsl.exe -d $distro --exec bash "$unix/scripts/setup_flash_wsl.sh" $FlashModel
+    if ($LASTEXITCODE -ne 0) { throw "installing Flash in WSL2 failed" }
 }
 
 Write-Host "`nDone. Start the app with run.bat"

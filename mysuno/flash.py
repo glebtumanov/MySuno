@@ -22,6 +22,7 @@ from . import config
 MODEL = "ace-music-v1-flash"     # значение настройки dit_model
 LM_NAME = "flash-2B"
 MAX_STEPS = 100                  # предел шагов DiT (по умолчанию 16, solver midpoint апстрима)
+AB3_FROM_STEPS = 31              # с этого числа шагов — solver ab3 (см. sampler)
 TOKENS_PER_SECOND = 25           # музыкальных токенов LM на секунду песни
 MAX_TEXT = 4096                  # описание + текст песни: предел модели, символов
 
@@ -35,14 +36,20 @@ def installed() -> bool:
     return PYTHON.is_file() and all((MODELS / f).is_file() for f in _FILES)
 
 
-def _setup_environment(low_vram: bool) -> None:
-    """Переменные, которые наследуют процессы моделей."""
+def _import_path() -> str:
+    """Делает код апстрима (`acemusic`) доступным для импорта."""
     root = str(config.FLASH_ROOT)
     if root not in sys.path:
         sys.path.append(root)          # в конец: наши и ACE-Step модули важнее
-    os.environ["PYTHONPATH"] = root    # на сам сервер уже не влияет, нужно только дочерним процессам
+    return root
+
+
+def _setup_environment(low_vram: bool, loops: int) -> None:
+    """Переменные, которые наследуют процессы моделей."""
+    os.environ["PYTHONPATH"] = _import_path()    # на сам сервер уже не влияет, нужно только дочерним процессам
     os.environ["ACEMUSIC_COMPILE"] = "0"   # torch.compile на GPU требует Triton
     os.environ["ACEMUSIC_LOW_VRAM"] = "1" if low_vram else "0"
+    os.environ["ACEMUSIC_LOOP_DEPTH"] = str(loops)   # LM читает при запуске: другое число — перезапуск процессов
 
 
 def key_name(keyscale: str) -> str | None:
@@ -51,13 +58,22 @@ def key_name(keyscale: str) -> str | None:
     return re.sub(r"^([A-G])b\b", "\\1♭", text) or None
 
 
+def sampler(steps: int | None) -> str:
+    """Чем DiT проходит шаги. midpoint вызывает модель дважды за шаг, ab3 — один раз (и ещё один в начале).
+
+    При равном числе вызовов они одинаково точны (scripts/flash_solver_lab.py): ab3 с 31 шага не уступает 16 шагам
+    midpoint, так что дальше второй вызов на шаг лишь удваивал бы время.
+    """
+    return "ab3" if (steps or 0) >= AB3_FROM_STEPS else "midpoint"
+
+
 class Flash:
     """Резидентные процессы моделей: LM и аудио (DiT + декодер)."""
 
-    def __init__(self, *, fast_lm: bool = True, low_vram: bool = False) -> None:
+    def __init__(self, *, fast_lm: bool = True, low_vram: bool = False, loops: int = 2) -> None:
         if not installed():
             raise RuntimeError("ACE Music V1 Flash не установлена: запустите setup.ps1 -Flash")
-        _setup_environment(low_vram)
+        _setup_environment(low_vram, loops)
         from acemusic.backend import add_model_arguments, worker_commands
         from acemusic.pipeline import Pipeline
 
@@ -130,6 +146,7 @@ def _progress(session) -> tuple[float, str]:
 
 def save(audio: np.ndarray, path: Path) -> None:
     """Экспорт с громкостью −16 LUFS и мягким лимитером, как у апстрима (формат — по расширению)."""
+    _import_path()   # модели могли загрузиться в WSL2, без настройки этого процесса
     from acemusic.audio_output import write_audio
 
     write_audio(audio, path, path.suffix.lstrip("."))

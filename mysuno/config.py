@@ -48,6 +48,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "max_duration": 300,               # секунд, верхняя граница ползунка
     "translate": True,                 # переводить русское описание на английский
     "fast_lm": True,                   # ускоренный LM-декодер на CUDA Graphs (только CUDA, bf16)
+    "flash_loops": 2,                  # Flash: проходов LM через общий блок слоёв (1–3; 2 — как задумано авторами)
+    "flash_engine": "auto",            # auto (WSL2, если установлен) | windows
     "preload": True,                   # загружать и прогревать модели при запуске сервера
 }
 
@@ -59,6 +61,8 @@ _ALLOWED: dict[str, tuple] = {
     "offload": ("auto", "on", "off"),
     "quantization": ("auto", "int8", "off"),
     "audio_format": ("flac", "mp3", "wav"),
+    "flash_loops": (1, 2, 3),
+    "flash_engine": ("auto", "windows"),
 }
 
 _lock = threading.Lock()
@@ -85,6 +89,8 @@ def update_settings(patch: dict[str, Any]) -> dict[str, Any]:
         if key not in DEFAULT_SETTINGS:
             continue
         if key in _ALLOWED:
+            if key == "flash_loops":
+                value = int(value)
             if value not in _ALLOWED[key]:
                 raise ValueError(f"Недопустимое значение {value!r} для {key}")
         elif key == "max_duration":

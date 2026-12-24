@@ -511,6 +511,17 @@
         <p class="hint field-hint" id="s-flashHint" hidden>Работает только на видеокарте. Песню планирует сама, а каверы
           и автотексты по-прежнему делает ACE-Step. Модель
           <a href="https://acemusic.ai" target="_blank" rel="noopener">ACE Music</a>, лицензия — ACE Music v1 Flash Community License.</p>
+        <label class="field" id="s-flashEngineField" hidden title="В WSL2 (Linux внутри Windows) Flash считает почти вдвое быстрее, но дольше запускается. Если WSL2 не установлена или не запустилась, работает вариант для Windows. С тем же seed движки сочиняют разные песни"><span>Движок Flash</span>
+          <select id="s-flashEngine">
+            <option value="auto">Авто (WSL2, если установлена)</option>
+            <option value="windows">Windows (запасной)</option>
+          </select></label>
+        <label class="field" id="s-loopsField" hidden title="Сколько раз языковая модель Flash прогоняет каждый токен через средние слои. По замерам авторов 3 прохода лишь чуть лучше двух, а при одном слова поются чуть менее точно. С числом шагов не связано"><span>Проходы языковой модели Flash</span>
+          <select id="s-loops">
+            <option value="1">1 — чуть быстрее</option>
+            <option value="2">2 — по умолчанию</option>
+            <option value="3">3 — чуть точнее, но медленнее</option>
+          </select></label>
         <label class="field" title="Модель, которая планирует трек и пишет текст. 1.7B умнее, 0.6B легче по памяти. Без LM нет автотекста и перекраски в каверах"><span>Языковая модель (LM-планировщик) <em class="cover-only" hidden>— только для каверов</em></span>
           <select id="s-lm">
             <option value="auto">Авто (по VRAM)</option>

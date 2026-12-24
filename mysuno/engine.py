@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 from loguru import logger
 
-from . import config, flash, presets, translate
+from . import config, flash, flash_wsl, presets, translate
 from .audio import convert_to_mp3, use_soundfile_in_torchaudio
 
 ProgressCb = Callable[[float, str], None]
@@ -120,10 +120,13 @@ def resolve_plan(settings: dict[str, Any], safe: bool = False, loaded: bool = Fa
     if settings["dit_model"] == flash.MODEL:
         if device == "cpu":
             raise EngineError("ACE Music V1 Flash работает только на видеокарте — выберите в настройках GPU или модель ACE-Step")
-        fast = bool(settings.get("fast_lm", True))
+        wsl = settings.get("flash_engine", "auto") == "auto" and flash_wsl.installed()
+        fast = bool(settings.get("fast_lm", True))   # только для Windows: в WSL2 LM всегда на vLLM
         # offload держит текстовые энкодеры в ОЗУ: те же 30 с на минуту песни и тот же звук, но 9 ГБ VRAM вместо 14–15
-        return {"device": "cuda", "dit": flash.MODEL, "lm": flash.LM_NAME, "backend": "cuda-graph" if fast else "transformers",
-                "offload": safe or settings["offload"] != "off", "quant": None, "fast_lm": fast}
+        return {"device": "cuda", "dit": flash.MODEL, "lm": flash.LM_NAME, "backend": "vllm" if wsl else "cuda-graph" if fast else "transformers",
+                "offload": safe or settings["offload"] != "off", "quant": None, "fast_lm": fast,
+                "flash_loops": settings.get("flash_loops", 2),
+                "flash_engine": "wsl" if wsl else "windows"}
 
     from acestep.gpu_config import get_gpu_config, resolve_lm_backend, set_global_gpu_config
 
@@ -176,7 +179,7 @@ class AceEngine:
         self._lock = threading.RLock()
         self.dit = None
         self.llm = None
-        self.flash: flash.Flash | None = None          # процессы ACE Music V1 Flash (вместо dit/llm)
+        self.flash: flash.Flash | flash_wsl.FlashWsl | None = None   # процессы ACE Music V1 Flash (вместо dit/llm)
         self.plan: dict[str, Any] | None = None       # фактически загруженная конфигурация
         self._requested: dict[str, Any] | None = None  # план до загрузки (для сравнения с настройками)
         self._safe_mode = False                        # включается после нехватки VRAM
@@ -275,7 +278,8 @@ class AceEngine:
             if self._fatal:
                 raise EngineError(self._fatal)
             plan = resolve_plan(settings, safe=safe, loaded=self.state == "ready")
-            if self.state == "ready" and self._requested == plan:
+            alive = not isinstance(self.flash, flash_wsl.FlashWsl) or self.flash.alive()   # WSL2 могли выключить
+            if self.state == "ready" and self._requested == plan and alive:
                 return
             requested = dict(plan)
             self.state = "loading"
@@ -480,11 +484,29 @@ class AceEngine:
             return True
         return False
 
+    def _load_flash(self, plan: dict[str, Any], progress: ProgressCb) -> None:
+        """Flash в WSL2, а если она не поднялась — запасной вариант для Windows (план правится под фактический)."""
+        if plan["flash_engine"] == "wsl":
+            try:
+                progress(0.05, "Загрузка ACE Music V1 Flash в WSL2…")
+                self.flash = flash_wsl.FlashWsl(low_vram=plan["offload"], loops=plan["flash_loops"])
+                self.flash.wait_ready()
+                return
+            except Exception as exc:  # noqa: BLE001 — любая причина, лишь бы песня получилась
+                logger.warning("Flash в WSL2 не запустилась, беру вариант для Windows: {}", exc)
+                plan.update(flash_engine="windows", backend="cuda-graph" if plan["fast_lm"] else "transformers",
+                            flash_note=str(exc))
+                if self.flash is not None:
+                    self.flash.close()
+                    self.flash = None
+                progress(0.05, "WSL2 не запустилась, загрузка Flash для Windows…")
+        self.flash = flash.Flash(fast_lm=plan["fast_lm"], low_vram=plan["offload"], loops=plan["flash_loops"])
+        self.flash.wait_ready()
+
     def _load(self, plan: dict[str, Any], progress: ProgressCb) -> None:
         if plan["dit"] == flash.MODEL:
             progress(0.05, "Загрузка ACE Music V1 Flash…")
-            self.flash = flash.Flash(fast_lm=plan["fast_lm"], low_vram=plan["offload"])
-            self.flash.wait_ready()
+            self._load_flash(plan, progress)
             return
 
         import torch
@@ -553,6 +575,12 @@ class AceEngine:
             return self._dispatch(req, settings, progress, out_dir, safe=False)
         except Cancelled:
             raise
+        except flash_wsl.HostDied as exc:
+            self.unload(reset_safe=False)
+            if self._cancel.is_set():
+                raise Cancelled() from exc
+            logger.warning("{} — загружаю модели заново и повторяю", exc)
+            return self._dispatch(req, settings, progress, out_dir, safe=False)
         except Exception as exc:  # noqa: BLE001
             if self._note_if_fatal(exc):
                 raise EngineError(self._fatal) from exc
@@ -767,6 +795,7 @@ class AceEngine:
                 "keyscale": flash.key_name(req.get("keyscale") or lm_sample.get("keyscale") or ""),
                 "steps": min(int(req["steps"]), flash.MAX_STEPS) if req.get("steps") else None,
             }
+            options["sampler"] = flash.sampler(options["steps"])
             out_format = req.get("format") or settings["audio_format"]
             out_dir.mkdir(parents=True, exist_ok=True)
             ambient_ok = bool({"ambient", "lofi", "classical"} & set(req.get("genres") or []))
@@ -802,6 +831,7 @@ class AceEngine:
                     "path": str(path), "seed": track_seed, "duration": round(len(audio) / 48000, 2),
                     "ace": _jsonable({**{k: v for k, v in result["options"].items() if k != "sampling"},
                                       "inference_steps": result["options"].get("steps"), "vocal_language": language,
+                                      "loops": self.plan["flash_loops"], "engine": self.plan["flash_engine"],
                                       "bpm": meta.get("bpm"), "keyscale": meta.get("keyscale"),
                                       "timesignature": meta.get("timesignature")}),
                     "generation": {"lm_metadata": _jsonable(meta), "config": {"batch_size": 1}, "reproducible": True,

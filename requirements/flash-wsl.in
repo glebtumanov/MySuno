@@ -1,0 +1,15 @@
+# Прямые зависимости Flash в WSL2 (Ubuntu 24.04, Python 3.12). Точные версии — в flash-wsl.lock:
+#   uv pip compile flash-wsl.in --python-version 3.12 --python-platform x86_64-manylinux_2_39 --only-binary :all:
+vllm>=0.34
+flash-linear-attention>=0.6
+compressed-tensors>=0.17
+bitsandbytes>=0.50
+numpy>=2.3
+scipy>=1.18
+pyyaml>=6.0
+soundfile>=0.13
+tinytag>=2.3
+loguru>=0.7
+transformers>=5.20
+safetensors>=0.8
+py3langid>=0.3,<0.4
