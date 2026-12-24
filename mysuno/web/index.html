@@ -268,7 +268,7 @@
 
         <label class="field">
           <span>Название <em>(необязательно)</em></span>
-          <input type="text" id="c-title" maxlength="120" title="Название кавера в архиве. Пусто — «Кавер: » + название исходника" placeholder="Кавер: …">
+          <input type="text" id="c-title" maxlength="120" title="Название кавера в архиве. Пусто — «Кавер – » + название исходника" placeholder="Кавер – …">
         </label>
 
         <div class="field">
@@ -410,6 +410,7 @@
         <div class="smp-bulk">
           <button type="button" class="btn" id="smpRegenAll" title="Поставить в очередь сэмплы всех жанров и настроений; готовые будут заменены">↻ Пересоздать все сэмплы</button>
           <button type="button" class="btn danger" id="smpDeleteAll" title="Удалить все сэмплы библиотеки">🗑 Удалить все сэмплы</button>
+          <button type="button" class="btn" id="smpReveal" title="Открыть папку сэмплов в Проводнике">📂 Проводник</button>
           <label class="check smp-auto" title="Когда сэмпл доиграет — включить следующий готовый по списку">
             <input type="checkbox" id="smpAuto" checked> Переходить на следующий сэмпл</label>
         </div>
@@ -435,7 +436,11 @@
       <aside class="card folders">
         <h3>Папки</h3>
         <ul id="folderList"></ul>
-        <button class="btn" id="newFolderBtn">+ Новая папка</button>
+        <div class="folder-tools">
+          <button class="btn" id="newFolderBtn">+ Новая папка</button>
+          <button class="btn" id="libReveal" title="Открыть в Проводнике">📂 Проводник</button>
+        </div>
+        <p class="hint">Папки и названия — те же, что на диске. Перетащите треки на папку, чтобы переместить. Ctrl и Shift — выделить несколько, F2 — переименовать, Del — в корзину.</p>
       </aside>
       <div class="card tracks">
         <div class="tracks-head">
@@ -447,7 +452,20 @@
             <option value="disliked">👎 Дизлайкнутые</option>
             <option value="all">Все, включая дизлайки</option>
           </select>
-          <input type="search" id="libSearch" placeholder="Поиск по названию и описанию">
+          <select id="libSort" title="Порядок треков">
+            <option value="new">Сначала новые</option>
+            <option value="old">Сначала старые</option>
+            <option value="name">По названию</option>
+            <option value="long">По длительности</option>
+            <option value="size">По размеру</option>
+          </select>
+          <input type="search" id="libSearch" placeholder="Название, описание, жанр, модель">
+        </div>
+        <div class="lib-bulk" id="libBulk" hidden>
+          <span id="libBulkCount"></span>
+          <select id="libBulkMove" title="Переместить выбранные треки"></select>
+          <button class="btn danger" id="libBulkDel">🗑 Удалить</button>
+          <button class="btn" id="libBulkClear">Снять выделение</button>
         </div>
         <div id="trackList" class="track-list"></div>
       </div>

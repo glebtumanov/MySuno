@@ -65,7 +65,7 @@ def main():
         print(f"аудио {tid}: {len(raw) / 1024:.0f} КБ, {r.headers.get_content_type()}, Accept-Ranges={r.headers.get('Accept-Ranges')}")
         r2, part = call(f"/api/tracks/{tid}/audio", headers={"Range": "bytes=0-1023"})
         print(f"  Range 0-1023 → HTTP {r2.status}, {len(part)} байт, Content-Range={r2.headers.get('Content-Range')}")
-        _, tr = call("/api/tracks?folder=all")
+        _, tr = call("/api/tracks")
         t = next(x for x in tr["tracks"] if x["id"] == tid)
         print(f"  '{t['title']}' {t['duration']} с, caption: {t['caption']}")
     _, info = call("/api/info")

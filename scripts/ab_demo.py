@@ -46,13 +46,14 @@ def main() -> None:
         ("Рок (вокал)", dict(P["rock_m"], duration=120)),
     ]
     folders = call("/api/folders")["folders"]
-    fid = next((f["id"] for f in folders if f["name"] == FOLDER), None) or call("/api/folders", "POST", {"name": FOLDER})["id"]
+    if not any(f["path"] == FOLDER for f in folders):
+        call("/api/folders", "POST", {"name": FOLDER})
     for name, base in cases:
         for tag, over in (
             ("A до", dict(batch=1, rank=False, lm_cfg_scale=2.0, cot_caption=False, guard=False)),
             ("B после", dict(batch=8, rank=True, keep_all=False)),
         ):
-            body = dict(base, title=f"{tag} · {name}", folder_id=fid, **over)
+            body = dict(base, title=f"{tag} · {name}", folder=FOLDER, **over)
             job = call("/api/generate", "POST", body)
             j, dt = wait(job["id"])
             print(f"{tag:8} {name:22} {j['status']:6} {dt:6.0f} с  {j['error'] or ''}", flush=True)

@@ -33,7 +33,8 @@ async function api(path, opts = {}) {
 /* ===================== состояние ===================== */
 const S = {
   presets: null, settings: null, hw: null, engine: null,
-  folders: [], totals: { total: 0, unfiled: 0 }, currentFolder: "all",
+  folders: [], totals: { total: 0, unfiled: 0 }, currentFolder: "*",   // "*" — все треки, "" — без папки, иначе путь папки
+  libRev: null, selected: new Set(), selAnchor: null, openDetails: new Set(), dragging: null,
   tracks: [], trackCache: {}, jobs: [], prevJobStatus: {},
   queue: [], queueIdx: -1, playingId: null,
   genres: new Set(), moods: new Set(), neg: new Set(), vocal: "auto",
@@ -47,7 +48,7 @@ function dialog({ title, text = "", input = null, ok = "OK", cancel = "Отме�
     const dlg = document.createElement("dialog");
     dlg.innerHTML = `<form class="dlg">
       <h3>${esc(title)}</h3>${text ? `<p>${esc(text)}</p>` : ""}
-      ${input !== null ? `<input type="text" class="dlg-input" maxlength="80" value="${esc(input)}">` : ""}
+      ${input !== null ? `<input type="text" class="dlg-input" maxlength="120" value="${esc(input)}">` : ""}
       <div class="form-actions">
         <button type="submit" class="btn ${danger ? "danger" : "primary"}">${esc(ok)}</button>
         <button type="button" class="btn dlg-cancel">${esc(cancel)}</button>
@@ -469,23 +470,31 @@ function syncQualityFromBatch() {
   $$("#qualitySeg button").forEach((b) => b.classList.toggle("on", b.dataset.q === match));
 }
 
-function setDefaultFolder(id) {
-  S.prefFolder = id == null ? "" : String(id);
+function setDefaultFolder(path) {
+  S.prefFolder = path || "";
   fillFolderSelect();
   saveAdv();
 }
 
+/* Папки деревом: вложенность показана отступом */
+const folderOptions = (cur) => `<option value="">Без папки</option>` + S.folders.map((f) =>
+  `<option value="${esc(f.path)}"${f.path === cur ? " selected" : ""}>${"\u2003".repeat(f.depth)}${esc(f.name)}</option>`).join("");
+
 function fillFolderSelect() {
-  const opts = `<option value="">Без папки</option>` + S.folders.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join("");
-  const has = (v) => S.folders.some((f) => String(f.id) === v);
-  const sel = $("#f-folder");
-  const cur = S.prefFolder !== undefined ? S.prefFolder : sel.value;
-  sel.innerHTML = opts;
-  sel.value = has(cur) ? cur : "";   // удалённая папка → «Без папки»
-  const csel = $("#c-folder");
-  const ccur = C.prefFolder !== undefined ? C.prefFolder : csel.value;
-  csel.innerHTML = opts;
-  csel.value = has(ccur) ? ccur : "";
+  const has = (v) => S.folders.some((f) => f.path === v);
+  for (const [sel, pref] of [["#f-folder", S.prefFolder], ["#c-folder", C.prefFolder]]) {
+    const el = $(sel), cur = pref !== undefined ? pref : el.value;
+    el.innerHTML = folderOptions("");
+    el.value = has(cur) ? cur : "";   // удалённая папка → «Без папки»
+  }
+}
+
+/* Папку переименовали или перенесли — выбранные в формах папки идут следом */
+function folderRenamed(from, to) {
+  const fix = (v) => (v === from ? to : v && v.startsWith(from + "/") ? to + v.slice(from.length) : v);
+  S.currentFolder = fix(S.currentFolder);
+  S.prefFolder = fix(S.prefFolder ?? $("#f-folder").value);
+  C.prefFolder = fix(C.prefFolder ?? $("#c-folder").value);
 }
 
 /* ===== расширенные параметры: ползунки с подписью значения, чекбоксы «авто», переключатели ===== */
@@ -591,7 +600,7 @@ function createFormState() {
     bpm: numOrNull("#f-bpm"),
     format: $("#f-format").value || null,
     sampler: $("#f-sampler").value || null,
-    folder_id: $("#f-folder").value ? Number($("#f-folder").value) : null,
+    folder: $("#f-folder").value,
   };
 }
 
@@ -612,8 +621,8 @@ function applyRequestToForm(req, { show = true } = {}) {
   { const n = req.batch || 1; const m = Object.keys(QUALITY).find((k) => QUALITY[k].batch === n);
     S.quality = m || "custom"; $$("#qualitySeg button").forEach((b) => b.classList.toggle("on", b.dataset.q === m)); }
   setSeg("#f-format", req.format || ""); $("#f-sampler").value = req.sampler || "";
-  if (req.folder_id !== undefined) {
-    S.prefFolder = req.folder_id == null ? "" : String(req.folder_id);
+  if (req.folder !== undefined) {
+    S.prefFolder = req.folder || "";
     fillFolderSelect();   // удалённая папка → «Без папки»
   }
   syncChips();
@@ -753,7 +762,7 @@ function jobsHtml() {
         <div class="jt-actions">
           ${rateButtons(t)}
           <button class="btn icon" data-qact="reuse" title="${reuseTitle(t)}">↻</button>
-          <button class="btn icon danger" data-qact="del" title="Удалить насовсем">🗑</button>
+          <button class="btn icon danger" data-qact="del" title="Удалить в корзину">🗑</button>
         </div>
         <div class="jt-seek" title="Перемотать"><i style="width:${on && t.duration ? (cur / t.duration) * 100 : 0}%"></i></div>
       </div>`;
@@ -790,14 +799,37 @@ async function rateTrack(t, value) {
   if ($("#view-library").classList.contains("active")) loadLibrary();
 }
 
-async function deleteTrack(t) {
-  const ok = await dialog({ title: "Удалить трек?", text: `«${t.title}» будет удалён безвозвратно.`, ok: "Удалить", danger: true });
+function deleteTrack(t) { return deleteTracks([t]); }
+
+async function deleteTracks(list) {
+  const many = list.length > 1;
+  const ok = await dialog({ title: many ? `Удалить ${countTracks(list.length)}?` : "Удалить трек?", ok: "Удалить", danger: true,
+    text: `${many ? "Файлы будут перемещены" : `«${list[0].title}» будет перемещён`} в корзину Windows. Восстановите ${many ? "их" : "его"} оттуда — `
+      + `${many ? "треки вернутся" : "трек вернётся"} в архив вместе с параметрами и оценкой.` });
   if (!ok) return;
-  try { await api(`/tracks/${t.id}`, { method: "DELETE" }); } catch (err) { alert(err.message); }
-  delete S.trackCache[t.id];
-  if (S.playingId === t.id) { audio.pause(); audio.removeAttribute("src"); S.playingId = null; $("#pTitle").textContent = "Ничего не играет"; }
+  await forEachTrack(list, async (t) => {
+    await api(`/tracks/${t.id}`, { method: "DELETE" });
+    delete S.trackCache[t.id];
+    S.selected.delete(t.id);
+    if (S.playingId === t.id) stopPlayer();
+  });
+}
+
+/* Операция над несколькими треками: ошибки собираются в одно сообщение, список обновляется один раз */
+async function forEachTrack(list, action) {
+  const errors = [];
+  for (const t of list) {
+    try { await action(t); } catch (err) { errors.push(list.length > 1 ? `«${t.title}»: ${err.message}` : err.message); }
+  }
+  if (errors.length) alert(errors.slice(0, 8).join("\n") + (errors.length > 8 ? `\n… и ещё ${errors.length - 8}` : ""));
   pollNow();
-  if ($("#view-library").classList.contains("active")) loadLibrary();
+  if ($("#view-library").classList.contains("active")) await loadLibrary();
+}
+
+const countTracks = (n) => `${n} ${plural(n, "трек", "трека", "треков")}`;
+
+function stopPlayer() {
+  audio.pause(); audio.removeAttribute("src"); S.playingId = null; $("#pTitle").textContent = "Ничего не играет";
 }
 
 /* общий обработчик кнопок трека: like / dislike / del / reuse; true — если клик обработан */
@@ -858,16 +890,36 @@ async function poll() {
     busy = S.jobs.some((j) => j.status === "running" || j.status === "queued");
     if (finishedNow || S.jobs.some((j) => (j.track_ids || []).some((id) => !S.trackCache[id]))) await refreshTrackCache();
     if (S.jobs.some((j) => j.sample) || Object.keys(LIB.pending).length) syncSamplesFromJobs();
+    if (data.library_revision !== S.libRev) await libraryChanged(data.library_revision);
+    if (LIB.loaded && data.samples_revision !== LIB.rev) await loadSamples();
     renderJobs();
     renderEngineBadge();
     if (finishedNow && $("#view-library").classList.contains("active")) loadLibrary();
     if ($("#view-settings").classList.contains("active")) renderEngineInfo();
   } catch { /* сервер недоступен — повторим */ }
-  pollTimer = setTimeout(poll, busy ? 1000 : 3000);
+  const live = !document.hidden && ["library", "samples"].some((v) => $(`#view-${v}`).classList.contains("active"));
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, busy ? 1000 : live ? 1500 : 3000);
+}
+
+/* Архив изменился — здесь, в другой вкладке браузера или прямо на диске */
+async function libraryChanged(rev) {
+  if (S.dragging) return;   // не перерисовываем список под рукой — подхватим на следующем опросе
+  const first = S.libRev === null;
+  S.libRev = rev;
+  if (first) return;
+  await refreshTrackCache();
+  if (S.playingId && !S.playingId.startsWith("smp:")) {
+    const t = S.trackCache[S.playingId];
+    if (t) $("#pTitle").textContent = t.title; else stopPlayer();
+  }
+  if ($("#view-library").classList.contains("active")) await loadLibrary();
+  else { S.folders = (await api("/folders")).folders; fillFolderSelect(); }
+  if ($("#view-cover").classList.contains("active")) loadSourcePanel();
 }
 
 async function refreshTrackCache() {
-  const { tracks } = await api("/tracks?folder=all");
+  const { tracks } = await api("/tracks");
   S.trackCache = Object.fromEntries(tracks.map((t) => [t.id, t]));
 }
 
@@ -931,7 +983,8 @@ function step(delta) {
     if (k >= 0) S.queueIdx = k;
   }
   if (!S.queue.length) return;
-  const i = S.queueIdx + delta;
+  let i = S.queueIdx + delta;
+  while (S.queue[i] && !S.queue[i].url && !S.trackCache[S.queue[i].id]) i += delta;   // удалённые файлы пропускаем
   if (i >= 0 && i < S.queue.length) playTrack(S.queue[i], S.queue, S.queueSrc);
 }
 $("#pPlay").addEventListener("click", () => { if (audio.src) audio.paused ? audio.play() : audio.pause(); });
@@ -970,136 +1023,271 @@ $("#pVol").addEventListener("input", () => (audio.volume = Number($("#pVol").val
 audio.volume = 0.9;
 
 /* ===================== «Архив» ===================== */
+/* Файловый менеджер папки tracks/: папки и названия — ровно те, что на диске. Правки в Проводнике видны здесь
+   через секунду-две (libraryChanged), правки здесь сразу меняют файлы. */
 async function loadLibrary() {
   const rating = encodeURIComponent($("#libRating").value || "visible");
-  const [f, t] = await Promise.all([
+  const load = () => Promise.all([
     api(`/folders?rating=${rating}`),
     api(`/tracks?folder=${encodeURIComponent(S.currentFolder)}&q=${encodeURIComponent($("#libSearch").value)}&rating=${rating}`),
   ]);
-  S.folders = f.folders; S.totals = { total: f.total, unfiled: f.unfiled };
-  S.tracks = t.tracks;
+  let [f, t] = await load();
+  if (S.currentFolder && S.currentFolder !== "*" && !f.folders.some((x) => x.path === S.currentFolder)) {
+    S.currentFolder = "*";   // папку удалили или переименовали на диске
+    [f, t] = await load();
+  }
+  S.libRev = f.revision;
+  S.folders = f.folders; S.totals = { total: f.total, unfiled: f.unfiled }; S.libRoot = f.root;
+  S.tracks = sortTracks(t.tracks);
   S.tracks.forEach((x) => (S.trackCache[x.id] = x));
+  const shown = new Set(S.tracks.map((x) => x.id));
+  for (const set of [S.selected, S.openDetails]) for (const id of [...set]) if (!shown.has(id)) set.delete(id);
   fillFolderSelect();
   renderFolders();
   renderTracks();
 }
 
+const SORTS = {
+  new: null,   // порядок сервера: новые сверху
+  old: (a, b) => a.created_at - b.created_at,
+  name: (a, b) => a.title.localeCompare(b.title, "ru", { numeric: true, sensitivity: "base" }),
+  long: (a, b) => (b.duration || 0) - (a.duration || 0),
+  size: (a, b) => b.size - a.size,
+};
+function sortTracks(list) {
+  const cmp = SORTS[$("#libSort").value];
+  return cmp ? [...list].sort(cmp) : list;
+}
+
 function renderFolders() {
-  const items = [
-    { key: "all", name: "Все треки", cnt: S.totals.total },
-    { key: "none", name: "Без папки", cnt: S.totals.unfiled },
-    ...S.folders.map((f) => ({ key: String(f.id), name: f.name, cnt: f.count, real: true })),
-  ];
-  $("#folderList").innerHTML = items.map((i) => `
-    <li data-key="${esc(i.key)}" class="${S.currentFolder === i.key ? "active" : ""}">
-      <span class="name">${esc(i.name)}${i.real && String(i.key) === $("#f-folder").value ? ` <span class="def" title="Новые песни сохраняются сюда (меняется в «Расширенных параметрах»)">★</span>` : ""}</span><span class="cnt">${i.cnt}</span>
-      ${i.real ? `<button class="fbtn" data-act="rename" title="Переименовать">✎</button><button class="fbtn" data-act="del" title="Удалить папку">✕</button>` : ""}
-    </li>`).join("");
-  const cur = items.find((i) => i.key === S.currentFolder);
-  $("#libTitle").textContent = cur ? cur.name : "Все треки";
+  const def = $("#f-folder").value;
+  const row = (path, name, cnt, depth, real) => `
+    <li data-path="${esc(path)}" class="${S.currentFolder === path ? "active" : ""}" style="--depth:${depth}"${real ? ` draggable="true"` : ""} title="${esc(real ? path : name)}">
+      <span class="ficon">${path === "*" ? "♫" : real ? "📁" : "🗋"}</span>
+      <span class="name">${esc(name)}${real && path === def ? ` <span class="def" title="Новые песни сохраняются сюда (меняется в «Расширенных параметрах»)">★</span>` : ""}</span>
+      ${real ? `<button class="fbtn" data-act="sub" title="Новая папка внутри">＋</button><button class="fbtn" data-act="rename" title="Переименовать">✎</button><button class="fbtn" data-act="del" title="Удалить папку">✕</button>` : ""}
+      <span class="cnt">${cnt}</span>
+    </li>`;
+  $("#folderList").innerHTML = row("*", "Все треки", S.totals.total, 0, false) + row("", "Без папки", S.totals.unfiled, 0, false)
+    + S.folders.map((f) => row(f.path, f.name, f.count, f.depth, true)).join("");
+  $("#libTitle").textContent = S.currentFolder === "*" ? "Все треки" : S.currentFolder ? S.currentFolder.split("/").join(" › ") : "Без папки";
+  $("#libReveal").title = `Открыть в Проводнике: ${S.libRoot}`;
 }
 
 $("#folderList").addEventListener("click", async (e) => {
   const li = e.target.closest("li");
   if (!li) return;
-  const key = li.dataset.key;
-  const act = e.target.closest("[data-act]")?.dataset.act;
-  if (act === "rename") {
-    const f = S.folders.find((x) => String(x.id) === key);
-    const name = await dialog({ title: "Переименовать папку", input: f.name, ok: "Сохранить" });
-    if (name) { try { await api(`/folders/${key}`, { method: "PATCH", body: { name } }); } catch (err) { alert(err.message); } loadLibrary(); }
-  } else if (act === "del") {
-    const f = S.folders.find((x) => String(x.id) === key);
-    const ok = await dialog({ title: "Удалить папку?", text: `«${f.name}» будет удалена, треки перейдут в «Без папки».`, ok: "Удалить", danger: true });
-    if (ok) {
-      try { await api(`/folders/${key}`, { method: "DELETE" }); } catch (err) { alert(err.message); }
-      if (S.currentFolder === key) S.currentFolder = "all";
-      loadLibrary();
+  const path = li.dataset.path, name = path.split("/").pop();
+  switch (e.target.closest("[data-act]")?.dataset.act) {
+    case "sub": newFolder(path); break;
+    case "rename": {
+      const to = await dialog({ title: "Переименовать папку", input: name, ok: "Сохранить" });
+      if (to) changeFolder(path, { name: to });
+      break;
     }
-  } else {
-    S.currentFolder = key;
-    loadLibrary();
+    case "del": {
+      const inside = S.folders.filter((f) => f.path === path || f.path.startsWith(path + "/"));
+      const all = (await api("/folders")).folders.filter((f) => inside.some((i) => i.path === f.path)).reduce((n, f) => n + f.count, 0);
+      const ok = await dialog({ title: "Удалить папку?", ok: "Удалить", danger: true,
+        text: `«${name}»${all ? ` и всё её содержимое (${countTracks(all)}, включая скрытые дизлайки)` : ""} — в корзину Windows. Оттуда папку можно восстановить целиком.` });
+      if (!ok) break;
+      try { await api(`/folders?path=${encodeURIComponent(path)}`, { method: "DELETE" }); } catch (err) { alert(err.message); }
+      loadLibrary(); pollNow();
+      break;
+    }
+    default:
+      S.currentFolder = path;
+      S.selected.clear();
+      loadLibrary();
   }
 });
 
-$("#newFolderBtn").addEventListener("click", async () => {
-  const name = await dialog({ title: "Новая папка", input: "", ok: "Создать" });
+async function changeFolder(path, patch) {
+  try {
+    const r = await api("/folders", { method: "PATCH", body: { path, ...patch } });
+    folderRenamed(path, r.path);
+  } catch (err) { alert(err.message); }
+  await loadLibrary();
+  saveAdv(); saveCoverPrefs();
+}
+
+async function newFolder(parent = "") {
+  const name = await dialog({ title: parent ? `Новая папка в «${parent.split("/").pop()}»` : "Новая папка", input: "", ok: "Создать" });
   if (!name) return;
   try {
-    const f = await api("/folders", { method: "POST", body: { name } });
+    const f = await api("/folders", { method: "POST", body: { name, parent } });
     S.folders.push(f);
-    setDefaultFolder(f.id);   // новая папка — по умолчанию для новых песен
+    setDefaultFolder(f.path);   // новая папка — по умолчанию для новых песен
   } catch (err) { alert(err.message); }
   loadLibrary();
+}
+$("#newFolderBtn").addEventListener("click", () => newFolder());
+$("#libReveal").addEventListener("click", async () => {
+  try { await api("/folders/reveal", { method: "POST", body: { folder: S.currentFolder === "*" ? "" : S.currentFolder } }); } catch (err) { alert(err.message); }
 });
 
 let searchTimer = null;
 $("#libSearch").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadLibrary, 250); });
-try { $("#libRating").value = localStorage.getItem("libRating") || "visible"; } catch { /* ok */ }
-if (!$("#libRating").value) $("#libRating").value = "visible";
-$("#libRating").addEventListener("change", () => {
-  try { localStorage.setItem("libRating", $("#libRating").value); } catch { /* ok */ }
-  loadLibrary();
-});
+for (const [sel, key, def] of [["#libRating", "libRating", "visible"], ["#libSort", "libSort", "new"]]) {
+  try { $(sel).value = localStorage.getItem(key) || def; } catch { /* ok */ }
+  if (!$(sel).value) $(sel).value = def;
+  $(sel).addEventListener("change", () => {
+    try { localStorage.setItem(key, $(sel).value); } catch { /* ok */ }
+    loadLibrary();
+  });
+}
 
 function renderTracks() {
   const box = $("#trackList");
   if (!S.tracks.length) {
-    box.innerHTML = `<div class="empty">Здесь пока нет треков.</div>`;
+    box.innerHTML = `<div class="empty">${$("#libSearch").value.trim() ? "Ничего не найдено." : "Здесь пока нет треков. Сюда можно положить и свои файлы — через Проводник."}</div>`;
+    syncSelection();
     return;
   }
-  const folderOpts = (cur) => `<option value="">Без папки</option>` +
-    S.folders.map((f) => `<option value="${f.id}" ${f.id === cur ? "selected" : ""}>${esc(f.name)}</option>`).join("");
+  const showFolder = S.currentFolder === "*" || $("#libSearch").value.trim();
   box.innerHTML = S.tracks.map((t) => `
-    <div class="track ${t.id === S.playingId ? "playing" : ""}${t.rating === -1 ? " disliked" : ""}" data-id="${esc(t.id)}">
+    <div class="track${t.rating === -1 ? " disliked" : ""}" data-id="${esc(t.id)}" draggable="true">
       <button class="playbtn" data-act="play">▶</button>
-      <div>
-        <div class="t-title">${esc(t.title)}${isCover(t) ? `<span class="badge">кавер</span>` : ""}</div>
-        <div class="t-meta">${fmtTime(t.duration)} · ${esc((t.fmt || "").toUpperCase())} · ${fmtDate(t.created_at)} · ${esc(t.caption || t.prompt || "")}</div>
+      <div class="t-main">
+        <div class="t-title">${esc(t.title)}${isCover(t) ? `<span class="badge">кавер</span>` : ""}${t.external ? `<span class="badge" title="Файл создан не в MySuno: параметров генерации у него нет">свой файл</span>` : ""}${t.pending ? `<span class="badge warn" title="Файл занят другой программой. Оценка и метаданные сохранены и запишутся в него, как только он освободится">ждёт записи</span>` : ""}</div>
+        <div class="t-meta">${showFolder && t.folder ? `📁 ${esc(t.folder)} · ` : ""}${fmtTime(t.duration)} · ${esc(t.fmt.toUpperCase())} · ${fmtDate(t.created_at)}${t.model ? ` · ${esc(ditLabel(t.model))}` : ""}${t.caption || t.prompt ? ` · ${esc(t.caption || t.prompt)}` : ""}</div>
       </div>
       <div class="t-actions">
         ${rateButtons(t).replaceAll("data-qact", "data-act")}
-        <select data-act="move" title="Переместить в папку">${folderOpts(t.folder_id)}</select>
-        <button class="btn icon" data-act="rename" title="Переименовать">✎</button>
+        <select data-act="move" title="Переместить в папку">${folderOptions(t.folder)}</select>
+        <button class="btn icon" data-act="rename" title="Переименовать файл (F2)">✎</button>
         <button class="btn icon" data-act="info" title="Подробности">ⓘ</button>
-        <button class="btn icon" data-act="reuse" title="${reuseTitle(t)}">↻</button>
+        ${t.external ? "" : `<button class="btn icon" data-act="reuse" title="${reuseTitle(t)}">↻</button>`}
         <button class="btn icon" data-act="cover" title="Сделать кавер на этот трек">🎤</button>
-        <a class="btn icon" href="/api/tracks/${esc(t.id)}/download" title="Скачать" download>⬇</a>
-        <button class="btn icon danger" data-act="del" title="Удалить">🗑</button>
+        <button class="btn icon" data-act="reveal" title="Показать в Проводнике">📂</button>
+        <a class="btn icon" href="/api/tracks/${esc(t.id)}/download" title="Скачать (метаданные внутри файла)" download>⬇</a>
+        <button class="btn icon danger" data-act="del" title="Удалить в корзину (Del)">🗑</button>
       </div>
     </div>`).join("");
+  for (const id of S.openDetails) { const row = trackRow(id); if (row) row.appendChild(detailsBox(S.trackCache[id])); }
+  syncSelection();
   markPlaying();
+}
+
+const trackRow = (id) => $(`#trackList .track[data-id="${CSS.escape(id)}"]`);
+
+/* ---- выделение: щелчок, Ctrl+щелчок, Shift+щелчок, Ctrl+A ---- */
+const selectedTracks = () => S.tracks.filter((t) => S.selected.has(t.id));
+
+function syncSelection() {
+  $$("#trackList .track").forEach((r) => r.classList.toggle("selected", S.selected.has(r.dataset.id)));
+  const n = S.selected.size;
+  $("#libBulk").hidden = n < 2;
+  $("#libBulkCount").textContent = `Выбрано: ${countTracks(n)}`;
+  $("#libBulkMove").innerHTML = `<option value="*">Переместить в…</option>` + folderOptions(null);
+}
+
+function selectTrack(id, e) {
+  const ids = S.tracks.map((t) => t.id);
+  if (e.shiftKey && S.selAnchor && ids.includes(S.selAnchor)) {
+    const [a, b] = [ids.indexOf(S.selAnchor), ids.indexOf(id)].sort((x, y) => x - y);
+    if (!e.ctrlKey) S.selected.clear();
+    ids.slice(a, b + 1).forEach((x) => S.selected.add(x));
+  } else {
+    if (e.ctrlKey || e.metaKey) S.selected.has(id) ? S.selected.delete(id) : S.selected.add(id);
+    else { const only = S.selected.size === 1 && S.selected.has(id); S.selected.clear(); if (!only) S.selected.add(id); }
+    S.selAnchor = id;
+  }
+  syncSelection();
+}
+
+function playFromLibrary(t) {
+  if (S.playingId === t.id && audio.src) audio.paused ? audio.play() : audio.pause();
+  else playTrack(t, S.tracks);
+}
+
+async function renameTrack(t) {
+  const title = await dialog({ title: "Переименовать трек", input: t.title, ok: "Сохранить" });
+  if (title && title !== t.title) await forEachTrack([t], () => api(`/tracks/${t.id}`, { method: "PATCH", body: { title } }));
+}
+
+function moveTracks(list, folder) {
+  return forEachTrack(list.filter((t) => t.folder !== folder), (t) => api(`/tracks/${t.id}`, { method: "PATCH", body: { folder } }));
 }
 
 $("#trackList").addEventListener("click", async (e) => {
   const row = e.target.closest(".track");
-  const btn = e.target.closest("[data-act]");
-  if (!row || !btn || btn.tagName === "SELECT") return;
-  const t = S.trackCache[row.dataset.id];
+  if (!row) { S.selected.clear(); syncSelection(); return; }
+  if (e.target.closest(".track-details") || e.target.closest("a, select")) return;
+  const btn = e.target.closest("[data-act]"), t = S.trackCache[row.dataset.id];
+  if (!btn) { selectTrack(t.id, e); return; }
   switch (btn.dataset.act) {
-    case "play":
-      if (S.playingId === t.id && audio.src) audio.paused ? audio.play() : audio.pause();
-      else playTrack(t, S.tracks);
-      break;
-    case "rename": {
-      const title = await dialog({ title: "Переименовать трек", input: t.title, ok: "Сохранить" });
-      if (title) { try { await api(`/tracks/${t.id}`, { method: "PATCH", body: { title } }); } catch (err) { alert(err.message); } loadLibrary(); }
-      break;
-    }
+    case "play": playFromLibrary(t); break;
+    case "rename": renameTrack(t); break;
     case "info": toggleDetails(row, t); break;
     case "cover": coverFromTrack(t); break;
+    case "reveal": try { await api(`/tracks/${t.id}/reveal`, { method: "POST" }); } catch (err) { alert(err.message); } break;
     default: trackAction(btn.dataset.act, t);
   }
 });
-$("#trackList").addEventListener("change", async (e) => {
-  const sel = e.target.closest("select[data-act=move]");
-  if (!sel) return;
-  const id = sel.closest(".track").dataset.id;
-  try {
-    await api(`/tracks/${id}`, { method: "PATCH", body: { move: true, folder_id: sel.value ? Number(sel.value) : null } });
-  } catch (err) { alert(err.message); }
-  loadLibrary();
+$("#trackList").addEventListener("dblclick", (e) => {
+  const row = e.target.closest(".track");
+  if (row && !e.target.closest("button, a, select, .track-details")) playTrack(S.trackCache[row.dataset.id], S.tracks);
 });
+$("#trackList").addEventListener("change", (e) => {
+  const sel = e.target.closest("select[data-act=move]");
+  if (sel) moveTracks([S.trackCache[sel.closest(".track").dataset.id]], sel.value);
+});
+$("#libBulkMove").addEventListener("change", (e) => { if (e.target.value !== "*") moveTracks(selectedTracks(), e.target.value); });
+$("#libBulkDel").addEventListener("click", () => deleteTracks(selectedTracks()));
+$("#libBulkClear").addEventListener("click", () => { S.selected.clear(); syncSelection(); });
+
+/* ---- клавиши файлового менеджера ---- */
+document.addEventListener("keydown", (e) => {
+  if (!$("#view-library").classList.contains("active") || $("dialog[open]") || e.target.closest("input, textarea, select, button, a")) return;
+  const list = selectedTracks();
+  if (e.key === "a" && (e.ctrlKey || e.metaKey) || e.code === "KeyA" && (e.ctrlKey || e.metaKey)) S.tracks.forEach((t) => S.selected.add(t.id));
+  else if (e.key === "Escape") S.selected.clear();
+  else if (e.key === "Delete" && list.length) deleteTracks(list);
+  else if (e.key === "F2" && list.length === 1) renameTrack(list[0]);
+  else if (e.key === "Enter" && list.length === 1) playTrack(list[0], S.tracks);
+  else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && S.tracks.length) {
+    const i = S.tracks.findIndex((t) => t.id === S.selAnchor), n = S.tracks.length;
+    const next = S.tracks[i < 0 ? 0 : Math.min(n - 1, Math.max(0, i + (e.key === "ArrowDown" ? 1 : -1)))];
+    S.selected.clear(); S.selected.add(next.id); S.selAnchor = next.id;
+    trackRow(next.id)?.scrollIntoView({ block: "nearest" });
+  } else return;
+  e.preventDefault();
+  syncSelection();
+});
+
+/* ---- перетаскивание треков и папок на папку ---- */
+$("#view-library").addEventListener("dragstart", (e) => {
+  const row = e.target.closest?.(".track"), li = e.target.closest?.("#folderList li");
+  if (row) {
+    if (!S.selected.has(row.dataset.id)) { S.selected.clear(); S.selected.add(row.dataset.id); S.selAnchor = row.dataset.id; syncSelection(); }
+    S.dragging = { tracks: selectedTracks() };
+  } else if (li) S.dragging = { folder: li.dataset.path };
+  else return;
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData("text/plain", S.dragging.folder ?? S.dragging.tracks.map((t) => t.title).join("\n"));
+});
+const dropTarget = (e) => {
+  const li = e.target.closest("li");
+  if (!S.dragging || !li || li.dataset.path === "*") return null;
+  const path = li.dataset.path, from = S.dragging.folder;
+  return from !== undefined && (path === from || path.startsWith(from + "/")) ? null : li;   // папку нельзя вложить в себя
+};
+$("#folderList").addEventListener("dragover", (e) => {
+  const li = dropTarget(e);
+  $$("#folderList li.drop").forEach((x) => x !== li && x.classList.remove("drop"));
+  if (li) { e.preventDefault(); li.classList.add("drop"); }
+});
+$("#folderList").addEventListener("drop", (e) => {
+  const li = dropTarget(e), what = S.dragging;
+  S.dragging = null;
+  $$("#folderList li.drop").forEach((x) => x.classList.remove("drop"));
+  if (!li) return;
+  e.preventDefault();
+  if (what.folder === undefined) moveTracks(what.tracks, li.dataset.path);
+  else if (what.folder.split("/").slice(0, -1).join("/") !== li.dataset.path) changeFolder(what.folder, { parent: li.dataset.path });
+});
+document.addEventListener("dragend", () => { S.dragging = null; $$("#folderList li.drop").forEach((x) => x.classList.remove("drop")); });
 
 /* Оценка варианта при автоматическом выборе лучшего: «лучший из 8 · итог 8.4 · CE 7.9 · соответствие 0.47 · текст 91%» */
 function scoreText(p) {
@@ -1109,7 +1297,7 @@ function scoreText(p) {
   if (s.lyrics_score !== undefined) parts.push(`разборчивость текста ${Math.round(s.lyrics_score * 100)}%`);
   if (s.retention !== undefined) parts.push(`узнаваемость оригинала ${s.retention}`);
   if (s.noise_ratio > 0) parts.push(`шумовых окон ${Math.round(s.noise_ratio * 100)}%`);
-  const rank = s.rank ? `вариант №${s.rank} по оценке · ` : "";
+  const rank = s.rank ? `вариант №${esc(s.rank)} по оценке · ` : "";
   return `<div>Качество: ${rank}${esc(parts.join(" · "))}</div>`;
 }
 
@@ -1120,7 +1308,7 @@ function timingText(p) {
   if (c.lm_total_time) parts.push(`LM ${c.lm_total_time}`);
   if (c.dit_diffusion_time_cost) parts.push(`диффузия ${c.dit_diffusion_time_cost}`);
   if (c.dit_vae_decode_time_cost) parts.push(`VAE ${c.dit_vae_decode_time_cost}`);
-  return parts.length ? ` (${parts.join(" · ")})` : "";
+  return parts.length ? ` (${esc(parts.join(" · "))})` : "";
 }
 
 /* Фактические параметры, с которыми ACE сделал трек (есть у треков, созданных после появления params.generation) */
@@ -1142,28 +1330,37 @@ function genText(p) {
 
 function toggleDetails(row, t) {
   const ex = $(".track-details", row);
-  if (ex) { ex.remove(); return; }
-  const p = t.params || {};
+  if (ex) { ex.remove(); S.openDetails.delete(t.id); return; }
+  S.openDetails.add(t.id);
+  row.appendChild(detailsBox(t));
+}
+
+/* Всё это прочитано из самого файла; значения экранируем — файл мог прийти откуда угодно */
+function detailsBox(t) {
+  const p = t.params || {}, req = p.request || {};
   const div = document.createElement("div");
   div.className = "track-details";
   div.innerHTML = `
+    <div>Файл: ${esc(t.location)} · ${fmtSize(t.size)}</div>
+    ${t.model ? `<div>Модель: <b>${esc(ditLabel(t.model))}</b>${t.lm_model && t.model !== FLASH ? ` + LM ${esc(t.lm_model.replace("acestep-5Hz-lm-", ""))}` : ""}</div>` : ""}
+    ${t.external ? `<div>Файл создан не в MySuno — параметров генерации нет.${t.caption ? ` Жанр: ${esc(t.caption)}` : ""}</div>` : `
     <div>Запрос: ${esc(t.prompt || "—")}</div>
-    <div>Английский caption: ${esc(t.caption || "—")}</div>
+    <div>Английский caption: ${esc(t.caption || "—")}</div>`}
     ${p.negative && p.negative !== "NO USER INPUT" ? `<div>Негативные: ${esc(p.negative)}</div>` : ""}
-    ${isCover(t) ? `<div>Кавер на «${esc(p.request.source_name || "исходник")}» · фрагмент ${fmtTime(p.request.start || 0)}–${fmtTime(p.request.end ?? (p.request.start || 0) + (t.duration || 0))} · близость ${p.request.cover_strength}${p.method ? ` · способ: ${p.method === "edit" ? "перекраска" : "по нотам"}` : ""}${p.request.cover_noise && p.method !== "edit" ? ` · звучание оригинала ${p.request.cover_noise}` : ""}</div>` : ""}
+    ${isCover(t) ? `<div>Кавер на «${esc(req.source_name || "исходник")}» · фрагмент ${fmtTime(req.start || 0)}–${fmtTime(req.end ?? (req.start || 0) + (t.duration || 0))} · близость ${esc(req.cover_strength)}${p.method ? ` · способ: ${p.method === "edit" ? "перекраска" : "по нотам"}` : ""}${req.cover_noise && p.method !== "edit" ? ` · звучание оригинала ${esc(req.cover_noise)}` : ""}</div>` : ""}
     ${p.cover && p.cover.source_caption ? `<div>LM слышит в исходнике: ${esc(p.cover.source_caption)}</div>` : ""}
     ${scoreText(p)}
-    <div>Seed: ${esc(t.seed ?? "—")} · генерация ${esc(t.gen_seconds ?? "?")} с${timingText(p)}</div>
+    ${t.external ? "" : `<div>Seed: ${esc(t.seed ?? "—")} · генерация ${esc(t.gen_seconds ?? "?")} с${timingText(p)}</div>`}
     ${genText(p)}
     ${t.lyrics ? `<pre>${esc(t.lyrics)}</pre>` : ""}
-    <details class="all-params"><summary>Все параметры генерации</summary><pre>${esc(JSON.stringify(p, null, 2))}</pre></details>`;
-  row.appendChild(div);
+    ${t.external ? "" : `<details class="all-params"><summary>Все параметры генерации (хранятся внутри файла)</summary><pre>${esc(JSON.stringify(p, null, 2))}</pre></details>`}`;
+  return div;
 }
 
 /* ===================== «Библиотека» звучаний ===================== */
 /* Минутные сэмплы жанров и настроений. Генерируются по одному по запросу и хранятся отдельно
-   от архива (data/samples). Ключ сэмпла — «вид-id»: genre-rock, mood-sad. */
-const LIB = { samples: {}, pending: {}, seconds: 60, sig: "", loaded: false, fresh: {}, freshTimer: null };
+   от архива: samples/Жанры/Rock.mp3, samples/Настроение/Грустное.mp3. Ключ сэмпла — «вид-id»: genre-rock, mood-sad. */
+const LIB = { samples: {}, pending: {}, seconds: 60, rev: null, sig: "", loaded: false, fresh: {}, freshTimer: null };
 const SMP_SECTIONS = [
   { kind: "genre", title: "Жанры", items: () => byAlphabet(S.presets.genres), set: () => S.genres },
   { kind: "mood", title: "Настроение", items: () => S.presets.moods, set: () => S.moods },
@@ -1180,7 +1377,7 @@ function smpTrack(kind, item) {
   const k = smpKey(kind, item.id), m = LIB.samples[k];
   return {
     id: "smp:" + k, duration: m.duration,
-    url: `/api/samples/${kind}/${encodeURIComponent(item.id)}/audio?f=${encodeURIComponent(m.filename)}`,
+    url: `/api/samples/${kind}/${encodeURIComponent(item.id)}/audio?f=${m.version}`,
     title: `Сэмпл · ${item.label}`,
   };
 }
@@ -1195,7 +1392,7 @@ async function loadSamples() {
     }
     if (Object.keys(LIB.fresh).length) { clearTimeout(LIB.freshTimer); LIB.freshTimer = setTimeout(expireFresh, FRESH_MS + 50); }
   }
-  LIB.samples = r.samples; LIB.pending = r.pending; LIB.seconds = r.seconds;
+  LIB.samples = r.samples; LIB.pending = r.pending; LIB.seconds = r.seconds; LIB.rev = r.revision;
   LIB.loaded = true;
   LIB.sig = Object.keys(LIB.pending).sort().join();
   renderSamples();
@@ -1249,7 +1446,8 @@ function smpTile(sec, item) {
     left = `<button class="smp-play" data-sact="play" title="Слушать">▶</button>`;
     const bpm = posNum(m.bpm), key = realKey(m.keyscale);
     // язык вокала (у сэмплов, созданных до выбора языка, — русский) или «без вокала»
-    sub = esc([fmtTime(m.duration), m.instrumental ? "без вокала" : (m.language || "ru").toUpperCase(), bpm ? `${bpm} BPM` : "", key,
+    // сэмпл показан под именем своего файла, если оно отличается от подписи жанра
+    sub = esc([m.title.toLowerCase() !== item.label.toLowerCase() && `«${m.title}»`, fmtTime(m.duration), m.external ? "свой файл" : m.instrumental ? "без вокала" : (m.language || "ru").toUpperCase(), bpm ? `${bpm} BPM` : "", key,
       m.dit ? ditLabel(m.dit).replace("ACE-Step 1.5 / ", "") : ""]
       .filter(Boolean).join(" · "));
     actions = `${useBtn}<button class="btn icon" data-sact="regen" title="Сгенерировать заново (заменит этот сэмпл)">↻</button>`
@@ -1361,9 +1559,9 @@ $("#smpSections").addEventListener("click", async (e) => {
       break;
     }
     case "del": {
-      const ok = await dialog({ title: "Удалить сэмпл?", text: `Сэмпл ${label} будет удалён; его можно будет создать снова.`, ok: "Удалить", danger: true });
+      const ok = await dialog({ title: "Удалить сэмпл?", text: `Сэмпл ${label} будет перемещён в корзину Windows; его можно будет создать снова.`, ok: "Удалить", danger: true });
       if (!ok) break;
-      if (S.playingId === "smp:" + smpKey(kind, id)) { audio.pause(); audio.removeAttribute("src"); S.playingId = null; $("#pTitle").textContent = "Ничего не играет"; }
+      if (S.playingId === "smp:" + smpKey(kind, id)) { stopPlayer(); }
       try { await api(`/samples/${kind}/${encodeURIComponent(id)}`, { method: "DELETE" }); } catch (err) { alert(err.message); }
       loadSamples();
       break;
@@ -1384,9 +1582,9 @@ $("#smpRegenAll").addEventListener("click", async () => {
 $("#smpDeleteAll").addEventListener("click", async () => {
   const n = Object.keys(LIB.samples).length;
   const ok = await dialog({ title: "Удалить все сэмплы?",
-    text: `Будут удалены все сэмплы библиотеки (${n}), ожидающие в очереди сэмплы — отменены.`, ok: "Удалить всё", danger: true });
+    text: `Все сэмплы библиотеки (${n}) будут перемещены в корзину Windows, ожидающие в очереди сэмплы — отменены.`, ok: "Удалить всё", danger: true });
   if (!ok) return;
-  if (S.playingId && S.playingId.startsWith("smp:")) { audio.pause(); audio.removeAttribute("src"); S.playingId = null; $("#pTitle").textContent = "Ничего не играет"; }
+  if (S.playingId && S.playingId.startsWith("smp:")) { stopPlayer(); }
   try { await api("/samples", { method: "DELETE" }); } catch (err) { alert(err.message); }
   pollNow();
   loadSamples();
@@ -1394,6 +1592,9 @@ $("#smpDeleteAll").addEventListener("click", async () => {
 try { $("#smpAuto").checked = localStorage.getItem("smpAuto") !== "0"; } catch { /* ok */ }
 $("#smpAuto").addEventListener("change", () => {
   try { localStorage.setItem("smpAuto", $("#smpAuto").checked ? "1" : "0"); } catch { /* ok */ }
+});
+$("#smpReveal").addEventListener("click", async () => {
+  try { await api("/samples/reveal", { method: "POST" }); } catch (err) { alert(err.message); }
 });
 let smpSearchTimer = null;
 $("#smpSearch").addEventListener("input", () => { clearTimeout(smpSearchTimer); smpSearchTimer = setTimeout(renderSamples, 150); });
@@ -1717,7 +1918,7 @@ function syncPanelVisibility() {
 async function loadSourcePanel() {
   requestAnimationFrame(drawWave);   // вкладка могла быть скрыта — у холста не было ширины
   try {
-    const [{ sources }, { tracks }] = await Promise.all([api("/sources"), api("/tracks?folder=all&rating=visible")]);
+    const [{ sources }, { tracks }] = await Promise.all([api("/sources"), api("/tracks?rating=visible")]);
     SP.uploads = sources; SP.tracks = tracks;
     tracks.forEach((t) => (S.trackCache[t.id] = t));
   } catch { /* сервер недоступен */ }
@@ -2042,7 +2243,7 @@ function coverFormState() {
     guidance: Number($("#c-guidance").value) || 7,
     format: $("#c-format").value || null,
     sampler: $("#c-sampler").value || null,
-    folder_id: $("#c-folder").value ? Number($("#c-folder").value) : null,
+    folder: $("#c-folder").value,
   };
 }
 
@@ -2060,8 +2261,8 @@ async function applyRequestToCover(req, { show = true, quiet = false } = {}) {
   setOpt("#c-batch", req.batch || 1); $("#c-batch").dispatchEvent(new Event("input"));
   setOpt("#c-seed", req.seed); setOpt("#c-steps", req.steps); setOpt("#c-guidance", req.guidance ?? 7);
   setSeg("#c-format", req.format || ""); $("#c-sampler").value = req.sampler || "";
-  if (req.folder_id !== undefined) {
-    C.prefFolder = req.folder_id == null ? "" : String(req.folder_id);
+  if (req.folder !== undefined) {
+    C.prefFolder = req.folder || "";
     fillFolderSelect();
   }
   syncCoverChips();

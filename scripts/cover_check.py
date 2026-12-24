@@ -94,7 +94,7 @@ def main() -> None:
     if not args.score:
         return
     from mysuno import config, quality
-    from mysuno.db import get_library
+    from mysuno.library import get_library
 
     lib = get_library()
     ref = config.TMP_DIR / "cover_ref.wav"
@@ -106,7 +106,7 @@ def main() -> None:
     for job_id, j in results.items():
         for tid in j["track_ids"]:
             t = lib.get_track(tid)
-            path = config.TRACKS_DIR / t["filename"]
+            path = lib.track_path(tid)
             caption = t["caption"]
             print(f"strength {jobs[job_id]}: chroma→source {chroma_similarity(ref, path):.3f} "
                   f"CLAP→caption {quality.clap_similarity(str(path), caption):.3f}")

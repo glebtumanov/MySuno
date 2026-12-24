@@ -1,11 +1,11 @@
 """Оценка качества треков из библиотеки: python scripts/score_tracks.py [id|путь ...]  (без аргументов — вся библиотека)"""
-import sqlite3
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from mysuno import config, quality  # noqa: E402
+from mysuno import quality  # noqa: E402
+from mysuno.library import get_library  # noqa: E402
 
 
 def main() -> None:
@@ -14,11 +14,9 @@ def main() -> None:
     if args and Path(args[0]).exists():
         items = [(Path(a).name, Path(a)) for a in args]
     else:
-        db = sqlite3.connect(config.DB_FILE)
-        rows = db.execute("SELECT id, title, filename, duration FROM tracks ORDER BY created_at").fetchall()
-        for tid, title, fn, dur in rows:
-            if not args or tid in args:
-                items.append((f"{tid[:8]} {title[:34]} {dur:.0f}s", config.TRACKS_DIR / fn))
+        for t in reversed(get_library().list_tracks()):
+            if not args or t["id"] in args:
+                items.append((f"{t['id'][:8]} {t['title'][:34]} {t['duration'] or 0:.0f}s", Path(t["location"])))
     print(f"{'трек':50} {'PQ':>5} {'CE':>5} {'CEp10':>6} {'CEmin':>6} {'flat':>6} {'шум%':>5} {'стат%':>5} {'итог':>6}")
     for name, path in items:
         s = quality.score_file(path)

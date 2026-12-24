@@ -1,6 +1,7 @@
 """Очередь задач: один фоновый поток (GPU один), прогресс доступен через polling."""
 from __future__ import annotations
 
+import json
 import queue
 import shutil
 import threading
@@ -13,9 +14,9 @@ from typing import Any
 
 from loguru import logger
 
-from . import config, presets, samples, sources
-from .db import Library
+from . import __version__, config, metadata, presets, samples, sources
 from .engine import AceEngine, Cancelled
+from .library import Library
 
 HISTORY_LIMIT = 30
 
@@ -68,6 +69,8 @@ class JobManager:
         self._jobs: dict[str, Job] = {}
         self._order: list[str] = []
         self._lock = threading.Lock()
+        library.on_removed = self.forget_track           # файл удалён — из очереди трек тоже уходит
+        library.on_folder_moved = self.folder_moved
         self._thread = threading.Thread(target=self._worker, name="job-worker", daemon=True)
         self._thread.start()
 
@@ -130,6 +133,14 @@ class JobManager:
                     self._jobs.pop(job_id, None)
                     self._order.remove(job_id)
 
+    def folder_moved(self, old: str, new: str) -> None:
+        """Папку переименовали: ещё не готовые треки сохранятся в неё же."""
+        with self._lock:
+            for job in self._jobs.values():
+                folder = job.request.get("folder") or ""
+                if job.status in ("queued", "running") and (folder == old or folder.startswith(old + "/")):
+                    job.request["folder"] = new + folder[len(old):]
+
     def _trim(self) -> None:
         finished = [i for i in self._order if self._jobs[i].status in ("done", "error", "cancelled")]
         for i in finished[: max(0, len(self._order) - HISTORY_LIMIT)]:
@@ -181,11 +192,10 @@ class JobManager:
                 return sources.source_file(req["source_id"])
             except KeyError as exc:
                 raise sources.SourceError("Файл-исходник удалён") from exc
-        track = self.library.get_track(req.get("source_track_id") or "")
-        path = config.TRACKS_DIR / track["filename"] if track else None
-        if not path or not path.exists():
-            raise sources.SourceError("Трек-исходник удалён из архива")
-        return path
+        try:
+            return self.library.track_path(req.get("source_track_id") or "")
+        except KeyError as exc:
+            raise sources.SourceError("Трек-исходник удалён из архива") from exc
 
     def _generate_and_store(self, job: Job, req: dict[str, Any], settings: dict[str, Any], progress,
                             tmp: Path) -> None:
@@ -196,55 +206,41 @@ class JobManager:
             return
         progress(0.99, "Сохранение в архив…")
 
-        base_title = (req.get("title") or "").strip() or _auto_title(req)
+        title = (req.get("title") or "").strip() or _auto_title(req)
         n = len(result["tracks"])
         for i, t in enumerate(result["tracks"], start=1):
-            src = Path(t["path"])
-            track_id = uuid.uuid4().hex[:16]
-            dst = config.TRACKS_DIR / f"{track_id}{src.suffix}"
-            shutil.move(str(src), str(dst))
-            title = self.library.unique_title(base_title)   # занято → «… 1», «… 2»
-            track = self.library.add_track(
-                track_id=track_id,
-                title=title,
-                filename=dst.name,
-                fmt=src.suffix.lstrip("."),
-                folder_id=req.get("folder_id"),
-                duration=t["duration"],
-                seed=t.get("seed"),
-                gen_seconds=result["gen_seconds"],
-                prompt=req.get("prompt", ""),
-                caption=result["caption"],
-                lyrics=result["lyrics"],
-                params={"request": {k: v for k, v in req.items() if not k.startswith("_")}, "negative": result["negative"],
-                        "description_en": result["description_en"], "plan": result["plan"],
-                        "stages": result.get("stages"), "time_costs": _round_costs(result.get("time_costs")),
-                        "score": t.get("score"), "method": t.get("method"), "cover": _cover_info(req, result, t),
-                        # фактические параметры генерации этого трека: всё, что ушло в ACE (seed, шаги, CFG, BPM и
-                        # тональность от LM…), метаданные LM, конфиг батча и настройки движка на момент генерации
-                        "generation": {"ace": t.get("ace") or {}, **(t.get("generation") or result.get("generation") or {})},
-                        "batch_index": i, "batch_size": n, "ranked": result.get("ranked", False)},
-            )
+            # папку берём из задачи: за время генерации её могли переименовать; занятое название → «… 1», «… 2»
+            track = self.library.add_file(Path(t["path"]), title=title, folder=job.request.get("folder") or "",
+                                          meta=_track_meta(req, result, t, i, n))
             job.track_ids.append(track["id"])
 
     @staticmethod
     def _store_sample(req: dict[str, Any], result: dict[str, Any]) -> None:
         t = result["tracks"][0]
-        ace = t.get("ace") or {}
-        lm = (result.get("generation") or {}).get("lm_metadata") or {}
+        instrumental = presets.is_instrumental(req.get("vocal") or "auto")
         samples.store(req["sample"]["kind"], req["sample"]["id"], Path(t["path"]), {
-            "duration": t["duration"],
-            "seed": t.get("seed"),
-            "gen_seconds": result["gen_seconds"],
-            "caption": result["caption"],
-            "negative": result["negative"],
-            "lyrics": result["lyrics"],
-            "dit": (result.get("plan") or {}).get("dit"),
-            "instrumental": presets.is_instrumental(req.get("vocal") or "auto"),
-            "language": None if presets.is_instrumental(req.get("vocal") or "auto") else req.get("vocal_language") or "ru",
-            "bpm": ace.get("bpm") or ace.get("cot_bpm") or lm.get("bpm"),
-            "keyscale": ace.get("keyscale") or ace.get("cot_keyscale") or lm.get("keyscale"),
+            **_track_meta(req, result, t, 1, 1),
+            "instrumental": instrumental,
+            "language": None if instrumental else req.get("vocal_language") or "ru",
         })
+
+
+def _track_meta(req: dict[str, Any], result: dict[str, Any], t: dict[str, Any], index: int, count: int) -> dict[str, Any]:
+    """Запись, которая сохранится внутри файла: всё, что нужно, чтобы понять и повторить генерацию."""
+    params = {
+        "request": {k: v for k, v in req.items() if not k.startswith("_")}, "negative": result["negative"],
+        "description_en": result["description_en"], "plan": result["plan"],
+        "stages": result.get("stages"), "time_costs": _round_costs(result.get("time_costs")),
+        "score": t.get("score"), "method": t.get("method"), "cover": _cover_info(req, result, t),
+        # фактические параметры генерации этого трека: всё, что ушло в ACE (seed, шаги, CFG, BPM и
+        # тональность от LM…), метаданные LM, конфиг батча и настройки движка на момент генерации
+        "generation": {"ace": t.get("ace") or {}, **(t.get("generation") or result.get("generation") or {})},
+        "batch_index": index, "batch_size": count, "ranked": result.get("ranked", False),
+    }
+    params = json.loads(json.dumps(params, ensure_ascii=False, default=str))
+    return metadata.build(track_id=uuid.uuid4().hex[:16], duration=t["duration"], seed=t.get("seed"),
+                          gen_seconds=result["gen_seconds"], prompt=req.get("prompt", ""), caption=result["caption"],
+                          lyrics=result["lyrics"], params=params, app_version=__version__)
 
 
 def _cover_info(req: dict[str, Any], result: dict[str, Any], track: dict[str, Any]) -> dict[str, Any] | None:
@@ -273,7 +269,7 @@ def _round_costs(costs: dict[str, Any] | None) -> dict[str, float]:
 
 def _auto_title(req: dict[str, Any]) -> str:
     if req.get("task") == "cover":
-        return f"Кавер: {(req.get('source_name') or 'исходник')[:50]}"
+        return f"Кавер – {(req.get('source_name') or 'исходник')[:50]}"
     labels = {i: l for i, l, _ in presets.GENRES}
     genres = [labels[g] for g in req.get("genres", []) if g in labels]
     if genres:   # название по умолчанию — жанры

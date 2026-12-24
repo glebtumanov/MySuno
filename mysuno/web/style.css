@@ -216,14 +216,24 @@ details:not([open]) > summary::before { transform: none; }
 .folders li {
   display: flex; align-items: center; gap: 6px; padding: 7px 10px; border-radius: 8px; cursor: pointer;
 }
+.folders li { padding-left: calc(10px + var(--depth, 0) * 18px); }
 .folders li:hover { background: var(--panel-2); }
+.folders li.drop { outline: 2px dashed var(--accent-2); outline-offset: -2px; background: var(--panel-2); color: var(--text); }
+.folders .ficon { width: 18px; flex: none; text-align: center; font-size: 13px; }
+.folder-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.folder-tools .btn { padding: 6px 12px; font-size: 13.5px; }
 .folders li.active { background: var(--accent); color: #fff; }
 .folders li .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folders li .cnt { font-size: 12px; color: var(--muted); }
 .folders li.active .cnt { color: #e0d8ff; }
-.folders li .fbtn { visibility: hidden; background: none; border: 0; color: inherit; cursor: pointer; padding: 0 3px; opacity: .8; }
-.folders li:hover .fbtn { visibility: visible; }
-.tracks-head { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
+.folders li .fbtn { display: none; background: none; border: 0; color: inherit; cursor: pointer; padding: 0 3px; opacity: .8; }
+.folders li:hover .fbtn { display: inline; }
+.tracks-head { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; flex-wrap: wrap; }
+/* поверх шапки, а не под ней: иначе список уезжал бы из-под курсора при Ctrl+щелчке */
+.lib .tracks { position: relative; }
+.lib-bulk { position: absolute; left: 10px; right: 10px; top: 10px; z-index: 2; min-height: 48px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 12px; border: 1px solid var(--accent); border-radius: 10px; background: #262145; }
+.lib-bulk select { width: auto; max-width: 220px; }
+.lib-bulk .btn { padding: 6px 12px; font-size: 13.5px; }
 .tracks-head h3 { margin: 0; flex: 1; }
 .tracks-head input { max-width: 320px; }
 .tracks-head select { width: auto; }
@@ -235,6 +245,10 @@ details:not([open]) > summary::before { transform: none; }
   padding: 10px; border-radius: 10px; border: 1px solid transparent;
 }
 .track:hover { background: var(--panel-2); }
+.track { user-select: none; }
+.track.selected { background: rgba(124,92,255,.18); }
+.track .badge.warn { color: var(--warn); border-color: var(--warn); }
+.t-main { min-width: 0; }
 .track.playing { border-color: var(--accent); background: var(--panel-2); }
 .track .playbtn {
   width: 40px; height: 40px; border-radius: 50%; border: 0; background: var(--accent); color: #fff;
@@ -244,7 +258,7 @@ details:not([open]) > summary::before { transform: none; }
 .track .t-meta { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .track .t-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .track .t-actions select { width: auto; max-width: 150px; padding: 5px 8px; font-size: 13px; }
-.track-details { grid-column: 2 / 4; font-size: 13px; color: var(--muted); }
+.track-details { user-select: text; overflow-wrap: anywhere; grid-column: 2 / 4; font-size: 13px; color: var(--muted); }
 .track-details pre { max-height: 260px; overflow: auto; white-space: pre-wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin: 6px 0; color: var(--text); font: inherit; }
 .empty { padding: 30px; text-align: center; color: var(--muted); }
 

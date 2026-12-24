@@ -73,7 +73,7 @@ def main():
     j, dt = gen("300с (LM)", duration=300)
     check("300 с", j["status"] == "done")
     j, dt = gen("45с автотекст (create_sample)", duration=45, lyrics="")
-    tr = call("/api/tracks?folder=all")["tracks"]
+    tr = call("/api/tracks")["tracks"]
     got = next((t for t in tr if t["id"] in j["track_ids"]), None)
     check("автотекст", j["status"] == "done" and bool(got and got["lyrics"].strip()), f"(строк текста: {len((got or {}).get('lyrics', '').splitlines())})")
     j, dt = gen("120с без LM-планирования", duration=120, thinking=False)

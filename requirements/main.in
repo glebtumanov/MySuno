@@ -29,3 +29,4 @@ hf_xet
 audiobox_aesthetics
 rich
 submitit
+mutagen>=1.47   # метаданные внутри аудиофайлов (лицензия GPL-2.0-or-later)

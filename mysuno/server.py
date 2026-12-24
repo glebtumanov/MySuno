@@ -2,23 +2,20 @@
 from __future__ import annotations
 
 import json
-import mimetypes
 import threading
 from contextlib import asynccontextmanager
 from urllib.parse import unquote
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, config, presets, samples, sources, translate
+from . import __version__, config, files, presets, samples, sources, streaming, translate
 from . import lyrics as lyrics_tools
-from .db import get_library
 from .engine import get_engine, hardware
 from .jobs import JobManager
-
-mimetypes.add_type("audio/flac", ".flac")
+from .library import ALL, Watcher, get_library
 
 library = get_library()
 engine = get_engine()
@@ -40,10 +37,19 @@ async def lifespan(_: FastAPI):
             jobs.submit({}, kind="load")   # модели грузятся и прогреваются в фоне — первый трек стартует сразу
 
     threading.Thread(target=background_start, name="background-start", daemon=True).start()
+    watcher = Watcher(library.sync, samples.sync)   # правки папок tracks/ и samples/ вне программы
+    watcher.start()
     yield
+    watcher.stop()
 
 
 app = FastAPI(title="MySuno", version=__version__, lifespan=lifespan)
+
+
+@app.exception_handler(files.FileBusy)
+def file_busy(_: Request, exc: files.FileBusy):
+    """Файл держит другая программа — это не сбой, а понятный пользователю отказ."""
+    return JSONResponse({"detail": str(exc)}, status_code=423)
 
 
 # ------------------------------------------------------------------ модели запросов
@@ -77,7 +83,7 @@ class GenerateRequest(BaseModel):
     keyscale: str = Field("", max_length=40)   # тональность («C major»); пусто — решает LM
     format: str | None = None
     title: str = Field("", max_length=120)
-    folder_id: int | None = None
+    folder: str = Field("", max_length=400)   # папка архива («Рок/Баллады»), пусто — без папки
 
 
 class CoverRequest(GenerateRequest):
@@ -92,15 +98,25 @@ class CoverRequest(GenerateRequest):
     cover_noise: float = Field(0.0, ge=0, le=1)      # старт с зашумлённого исходника: ближе звучание/тембр
 
 
-class FolderBody(BaseModel):
-    name: str
+class FolderCreate(BaseModel):
+    name: str = Field(..., max_length=200)
+    parent: str = Field("", max_length=400)
+
+
+class FolderPatch(BaseModel):
+    path: str = Field(..., max_length=400)
+    name: str | None = Field(None, max_length=200)     # переименовать
+    parent: str | None = Field(None, max_length=400)   # перенести в другую папку ("" — в корень)
+
+
+class RevealBody(BaseModel):
+    folder: str = Field("", max_length=400)
 
 
 class TrackPatch(BaseModel):
-    title: str | None = None
-    folder_id: int | None = None
-    move: bool = False        # True — применить folder_id (в т.ч. null = «Без папки»)
-    rating: int | None = Field(None, ge=-1, le=1)   # 1 лайк, -1 дизлайк (убирает из очереди), 0 сброс
+    title: str | None = Field(None, max_length=200)
+    folder: str | None = Field(None, max_length=400)   # "" — «Без папки», None — не переносить
+    rating: int | None = Field(None, ge=-1, le=1)      # 1 лайк, -1 дизлайк (убирает из очереди), 0 сброс
 
 
 # ------------------------------------------------------------------ система
@@ -246,7 +262,7 @@ def rename_source(source_id: str, body: SourcePatch):
     try:
         return sources.rename_source(source_id, body.name)
     except KeyError as exc:
-        raise HTTPException(404, str(exc)) from exc
+        raise HTTPException(404, exc.args[0]) from exc
     except sources.SourceError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -256,8 +272,8 @@ def source_audio(source_id: str):
     try:
         path = sources.source_file(source_id)
     except KeyError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    return FileResponse(path, media_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+        raise HTTPException(404, exc.args[0]) from exc
+    return FileResponse(path, media_type=streaming.media_type(path))
 
 
 @app.delete("/api/sources/{source_id}")
@@ -265,7 +281,7 @@ def delete_source(source_id: str):
     try:
         sources.delete_source(source_id)
     except KeyError as exc:
-        raise HTTPException(404, str(exc)) from exc
+        raise HTTPException(404, exc.args[0]) from exc
     return {"ok": True}
 
 
@@ -279,11 +295,12 @@ def cover(body: CoverRequest):
             total = sources.get_source(body.source_id)["duration"]
         else:
             track = library.get_track(body.source_track_id)
-            if not track or not (config.TRACKS_DIR / track["filename"]).exists():
+            if not track:
                 raise KeyError("Трек-исходник не найден")
+            library.track_path(track["id"])
             total = track["duration"] or 0
     except KeyError as exc:
-        raise HTTPException(404, str(exc)) from exc
+        raise HTTPException(404, exc.args[0]) from exc
     end = min(body.end, total) if body.end else total
     length = end - body.start
     if length < sources.MIN_SECONDS:
@@ -314,7 +331,7 @@ class SampleRequest(BaseModel):
 def list_samples():
     """Готовые сэмплы {ключ: описание} и сэмплы в работе {ключ: id задачи}; ключ — «вид-id», напр. genre-rock."""
     return {"samples": samples.list_samples(), "pending": jobs.pending_samples(),
-            "seconds": samples.SAMPLE_SECONDS}
+            "seconds": samples.SAMPLE_SECONDS, "root": str(samples.SAMPLES_DIR), "revision": samples.revision}
 
 
 @app.post("/api/samples")
@@ -361,12 +378,12 @@ def delete_all_samples():
 
 
 @app.get("/api/samples/{kind}/{preset_id}/audio")
-def sample_audio(kind: str, preset_id: str):
+def sample_audio(kind: str, preset_id: str, request: Request):
     try:
         path = samples.sample_file(kind, preset_id)
     except KeyError as exc:
         raise HTTPException(404, exc.args[0]) from exc
-    return FileResponse(path, media_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+    return streaming.audio_response(path, request)
 
 
 @app.delete("/api/samples/{kind}/{preset_id}")
@@ -378,9 +395,18 @@ def delete_sample(kind: str, preset_id: str):
     return {"ok": True}
 
 
+@app.post("/api/samples/reveal")
+def reveal_samples():
+    """Открывает папку сэмплов в Проводнике."""
+    files.reveal(samples.SAMPLES_DIR)
+    return {"ok": True}
+
+
 @app.get("/api/jobs")
 def list_jobs():
-    return {"jobs": jobs.list(), "engine": engine.status()}
+    """Очередь; revision растут при любом изменении архива и сэмплов, в том числе на диске."""
+    return {"jobs": jobs.list(), "engine": engine.status(),
+            "library_revision": library.revision, "samples_revision": samples.revision}
 
 
 @app.delete("/api/jobs/{job_id}")
@@ -392,100 +418,87 @@ def cancel_job(job_id: str):
 
 
 # ------------------------------------------------------------------ папки
-@app.get("/api/folders")
-def list_folders(rating: str = "all"):
+def _checked(action):
+    """Ошибки архива → ответы HTTP: нет такого — 404, нельзя — 400."""
     try:
-        return library.list_folders(rating)
+        return action()
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(404, exc.args[0]) from exc
+
+
+@app.get("/api/folders")
+def list_folders(rating: str = "all"):
+    return _checked(lambda: library.list_folders(rating))
 
 
 @app.post("/api/folders")
-def create_folder(body: FolderBody):
-    try:
-        return library.create_folder(body.name)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+def create_folder(body: FolderCreate):
+    return _checked(lambda: library.create_folder(body.name, body.parent))
 
 
-@app.patch("/api/folders/{folder_id}")
-def rename_folder(folder_id: int, body: FolderBody):
-    try:
-        library.rename_folder(folder_id, body.name)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except KeyError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    return {"ok": True}
+@app.patch("/api/folders")
+def patch_folder(body: FolderPatch):
+    path = body.path
+    if body.parent is not None:
+        path = _checked(lambda: library.move_folder(path, body.parent))
+    if body.name is not None:
+        path = _checked(lambda: library.rename_folder(path, body.name))
+    return {"path": path}
 
 
-@app.delete("/api/folders/{folder_id}")
-def delete_folder(folder_id: int):
-    try:
-        library.delete_folder(folder_id)
-    except KeyError as exc:
-        raise HTTPException(404, str(exc)) from exc
+@app.delete("/api/folders")
+def delete_folder(path: str):
+    """Папка с содержимым уходит в корзину Windows."""
+    return {"tracks": _checked(lambda: library.delete_folder(path))}
+
+
+@app.post("/api/folders/reveal")
+def reveal_folder(body: RevealBody):
+    files.reveal(_checked(lambda: library.folder_path(body.folder)))
     return {"ok": True}
 
 
 # ------------------------------------------------------------------ треки
 @app.get("/api/tracks")
-def list_tracks(folder: str = "all", q: str = "", rating: str = "all"):
-    try:
-        return {"tracks": library.list_tracks(folder, q, rating)}
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+def list_tracks(folder: str = ALL, q: str = "", rating: str = "all"):
+    """folder: «*» — все треки, пусто — без папки, иначе путь папки."""
+    return {"tracks": _checked(lambda: library.list_tracks(folder, q, rating))}
 
 
 @app.patch("/api/tracks/{track_id}")
 def patch_track(track_id: str, body: TrackPatch):
-    try:
-        if body.move:
-            track = library.update_track(track_id, title=body.title, folder_id=body.folder_id, rating=body.rating)
-        else:
-            track = library.update_track(track_id, title=body.title, rating=body.rating)
-        if body.rating == -1:
-            jobs.forget_track(track_id)
-        return track
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except KeyError as exc:
-        raise HTTPException(404, str(exc)) from exc
+    track = _checked(lambda: library.update_track(track_id, title=body.title, folder=body.folder, rating=body.rating))
+    if body.rating == -1:
+        jobs.forget_track(track_id)
+    return track
 
 
 @app.delete("/api/tracks/{track_id}")
 def delete_track(track_id: str):
-    try:
-        filename = library.delete_track(track_id)
-    except KeyError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    jobs.forget_track(track_id)
-    if filename:
-        (config.TRACKS_DIR / filename).unlink(missing_ok=True)
+    """Файл уходит в корзину Windows; из очереди трек убирает library.on_removed."""
+    _checked(lambda: library.delete_track(track_id))
     return {"ok": True}
 
 
-def _track_file(track_id: str):
-    track = library.get_track(track_id)
-    if not track:
-        raise HTTPException(404, "Трек не найден")
-    path = config.TRACKS_DIR / track["filename"]
-    if not path.exists():
-        raise HTTPException(404, "Файл трека отсутствует")
-    return track, path
-
-
 @app.get("/api/tracks/{track_id}/audio")
-def track_audio(track_id: str):
-    track, path = _track_file(track_id)
-    media = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-    return FileResponse(path, media_type=media)
+def track_audio(track_id: str, request: Request):
+    return streaming.audio_response(_checked(lambda: library.track_path(track_id)), request)
 
 
 @app.get("/api/tracks/{track_id}/download")
 def track_download(track_id: str):
-    track, path = _track_file(track_id)
-    return FileResponse(path, filename=f"{track['title']}.{track['fmt']}")
+    """Файл целиком, с метаданными внутри."""
+    path = _checked(lambda: library.track_path(track_id))
+    return FileResponse(path, filename=path.name, media_type=streaming.media_type(path))
+
+
+@app.post("/api/tracks/{track_id}/reveal")
+def reveal_track(track_id: str):
+    """Показывает файл в Проводнике."""
+    files.reveal(_checked(lambda: library.track_path(track_id)))
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ статика

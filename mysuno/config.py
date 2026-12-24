@@ -9,11 +9,13 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "data"
-TRACKS_DIR = DATA / "tracks"
+HOME = Path(os.environ.get("MYSUNO_HOME") or ROOT).resolve()   # где лежат треки, сэмплы и данные
+TRACKS_DIR = HOME / "tracks"     # архив: папки и файлы — как в интерфейсе, метаданные внутри файлов (library.py)
+SAMPLES_DIR = HOME / "samples"   # библиотека звучаний: Жанры/, Настроение/ (samples.py)
+DATA = HOME / "data"             # служебное: настройки, кэш, исходники каверов, временные файлы
 TMP_DIR = DATA / "tmp"
 SOURCES_DIR = DATA / "sources"   # загруженные исходники для каверов
-DB_FILE = DATA / "library.db"
+INDEX_FILE = DATA / "index.db"   # кэш архива; можно удалить — соберётся заново по файлам
 SETTINGS_FILE = DATA / "settings.json"
 UI_STATE_FILE = DATA / "ui_state.json"   # содержимое форм «Создать» и «Каверы» (переживает перезапуск сервера)
 ACE_ROOT = ROOT / "vendor" / "ACE-Step-1.5"

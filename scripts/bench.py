@@ -37,7 +37,7 @@ def run(label, **kw):
 
 
 def cleanup() -> None:
-    for t in call("/api/tracks?folder=all")["tracks"]:
+    for t in call("/api/tracks")["tracks"]:
         if t["title"].startswith("bench "):
             call(f"/api/tracks/{t['id']}", "DELETE")
 

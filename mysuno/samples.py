@@ -1,26 +1,30 @@
 """Библиотека звучаний: минутные сэмплы жанров и настроений.
 
-Сэмплы не попадают в архив: файлы лежат в data/samples, описание — в data/samples/index.json.
-Генерируются по запросу пользователя (по одному), повторная генерация заменяет прежний сэмпл.
+Хранятся так же, как показаны на вкладке: samples/<раздел>/<подпись>.<формат>, например samples/Жанры/Rock.mp3.
+Метаданные — внутри файлов, как у треков архива; отдельного индекса нет. Сэмпл узнаётся по имени файла, а
+переименованный — по записи внутри него. Можно положить и свой файл: назовите его как жанр или настроение.
 """
 from __future__ import annotations
 
-import json
-import shutil
+import os
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
-from . import config, presets
+from loguru import logger
 
-SAMPLES_DIR = config.DATA / "samples"
-INDEX_FILE = SAMPLES_DIR / "index.json"
+from . import config, files, metadata, presets, tags
+
+SAMPLES_DIR = config.SAMPLES_DIR
 SAMPLE_SECONDS = 60
 KINDS = ("genre", "mood")   # жанр | настроение
+FOLDERS = {"genre": "Жанры", "mood": "Настроение"}   # как называются разделы на вкладке
 
-SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
-_lock = threading.Lock()
+revision = 1                # растёт при любом изменении набора файлов — по нему UI перечитывает вкладку
+_lock = threading.RLock()
+_cache: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}   # путь → (размер и время, описание файла)
+_found: dict[str, list[dict[str, Any]]] = {}                      # ключ сэмпла → его файлы, первый — показываемый
 
 
 def _labels(kind: str) -> dict[str, str]:
@@ -75,73 +79,145 @@ def build_request(kind: str, preset_id: str) -> dict[str, Any]:
     }
 
 
-def _read_index() -> dict[str, Any]:
-    try:
-        data = json.loads(INDEX_FILE.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _write_index(index: dict[str, Any]) -> None:
-    tmp = INDEX_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(INDEX_FILE)   # атомарно: обрыв посреди записи не портит индекс
-
-
-def list_samples() -> dict[str, Any]:
-    """{ключ: описание} только для сэмплов, файл которых на месте."""
-    with _lock:
-        index = _read_index()
-    return {k: v for k, v in index.items() if (SAMPLES_DIR / v.get("filename", "")).is_file()}
-
-
 def all_presets() -> list[tuple[str, str]]:
     """(вид, id) всех пресетов библиотеки в порядке показа."""
     return [(kind, i) for kind in KINDS for i in _labels(kind)]
 
 
-def sample_file(kind: str, preset_id: str) -> Path:
-    meta = list_samples().get(key(kind, preset_id))
-    if not meta:
-        raise KeyError("Сэмпла ещё нет")
-    return SAMPLES_DIR / meta["filename"]
+# ------------------------------------------------------------------ диск
+def folder(kind: str) -> Path:
+    return SAMPLES_DIR / FOLDERS[kind]
 
 
-def store(kind: str, preset_id: str, src: Path, meta: dict[str, Any]) -> dict[str, Any]:
-    """Перемещает готовый файл в библиотеку; прежний сэмпл того же пресета заменяется."""
-    k = key(kind, preset_id)
-    filename = f"{k}-{int(time.time())}{src.suffix}"   # новое имя: браузер не возьмёт старый файл из кэша
-    shutil.move(str(src), str(SAMPLES_DIR / filename))
-    entry = {**meta, "kind": kind, "id": preset_id, "filename": filename, "fmt": src.suffix.lstrip("."),
-             "created_at": time.time()}
+for _kind in KINDS:   # разделы видны на диске сразу: в них можно класть свои файлы
+    folder(_kind).mkdir(parents=True, exist_ok=True)
+
+
+def sync() -> bool:
+    """Перечитывает папки сэмплов; True — набор изменился. Неизменившиеся файлы заново не открываются."""
+    global _found, revision
     with _lock:
-        index = _read_index()
-        old = index.get(k)
-        index[k] = entry
-        _write_index(index)
-    if old and old.get("filename") != filename:
-        (SAMPLES_DIR / old["filename"]).unlink(missing_ok=True)
-    return entry
+        found: dict[str, list[dict[str, Any]]] = {}
+        alive: set[str] = set()
+        for kind in KINDS:
+            by_label = {files.clean_name(label).casefold(): i for i, label in _labels(kind).items()}
+            directory = folder(kind)
+            if not directory.is_dir():
+                continue
+            with os.scandir(directory) as it:
+                entries = [e for e in it if not e.name.startswith(".") and e.is_file()
+                           and os.path.splitext(e.name)[1].lower() in tags.EXTENSIONS]
+            for e in entries:
+                st = e.stat()
+                sig = (st.st_size, st.st_mtime_ns)
+                item = _describe(Path(e.path), sig)
+                if item is None:
+                    continue
+                alive.add(e.path)
+                named = by_label.get(item["title"].casefold())
+                preset_id = named or (item["preset"] if item["preset"] in _labels(kind) else None)
+                if preset_id:
+                    found.setdefault(key(kind, preset_id), []).append(
+                        {**item, "kind": kind, "id": preset_id, "_order": (named is None, -st.st_mtime_ns)})
+        for candidates in found.values():
+            candidates.sort(key=lambda c: c["_order"])
+        for path in [p for p in _cache if p not in alive]:
+            del _cache[path]
+        if found == _found:
+            return False
+        _found = found
+        revision += 1
+        return True
+
+
+def _describe(path: Path, sig: tuple[int, int]) -> dict[str, Any] | None:
+    cached = _cache.get(str(path))
+    if cached and cached[0] == sig:
+        return cached[1]
+    try:
+        info = tags.read(path)
+    except OSError:
+        return None   # файл занят или ещё копируется — прочитаем на следующем проходе
+    except tags.TagError as exc:
+        logger.debug("{}", exc)
+        info = tags.AudioInfo()
+    meta = metadata.normalize(info.meta or metadata.foreign(info, "", sig[1] / 1e9))
+    sample = meta.get("sample") if isinstance(meta.get("sample"), dict) else {}
+    vocal = (meta["params"].get("request") or {}).get("vocal") or "auto"
+    item = {
+        "title": path.stem, "filename": path.name, "fmt": path.suffix[1:].lower(),
+        "version": sig[1],                        # в адресе аудио: браузер не возьмёт прежний файл из кэша
+        "preset": sample.get("id"),
+        "external": info.meta is None,            # файл положил пользователь
+        "duration": info.duration or meta["duration"],
+        "created_at": meta["created_at"] or sig[1] / 1e9,
+        "dit": meta.get("model"),
+        "instrumental": bool(meta.get("instrumental", presets.is_instrumental(vocal))),
+        "negative": meta["params"].get("negative"),
+        **{k: meta.get(k) for k in ("seed", "gen_seconds", "caption", "lyrics", "language", "bpm", "keyscale")},
+    }
+    _cache[str(path)] = (sig, item)
+    return item
+
+
+def list_samples() -> dict[str, dict[str, Any]]:
+    """{ключ: описание} готовых сэмплов."""
+    with _lock:
+        sync()
+        return {k: {n: v for n, v in c[0].items() if n not in ("_order", "preset")} for k, c in _found.items()}
+
+
+def _paths(kind: str, preset_id: str) -> list[Path]:
+    validate(kind, preset_id)
+    with _lock:
+        sync()
+        return [folder(kind) / c["filename"] for c in _found.get(key(kind, preset_id), [])]
+
+
+def sample_file(kind: str, preset_id: str) -> Path:
+    paths = _paths(kind, preset_id)
+    if not paths:
+        raise KeyError("Сэмпла ещё нет")
+    return paths[0]
+
+
+def store(kind: str, preset_id: str, src: Path, meta: dict[str, Any]) -> Path:
+    """Записывает метаданные в готовый файл и ставит его на место; прежний сэмпл того же пресета заменяется."""
+    name = files.clean_name(validate(kind, preset_id))
+    with _lock:
+        previous = _paths(kind, preset_id)
+        folder(kind).mkdir(parents=True, exist_ok=True)
+        dst = folder(kind) / f"{name}{src.suffix.lower()}"
+        for c in _found.get(key(kind, preset_id), []):
+            if c["external"]:   # файл пользователя не затираем, а отправляем в корзину
+                files.trash(folder(kind) / c["filename"])
+        tags.write(src, name, {**meta, "sample": {"kind": kind, "id": preset_id}})
+        files.install(src, dst)
+        for old in previous:
+            if not (old.exists() and os.path.samefile(old, dst)):
+                old.unlink(missing_ok=True)
+        sync()
+    return dst
 
 
 def delete(kind: str, preset_id: str) -> None:
-    k = key(kind, preset_id)
+    """Отправляет сэмпл в корзину."""
     with _lock:
-        index = _read_index()
-        old = index.pop(k, None)
-        if old is None:
+        paths = _paths(kind, preset_id)
+        if not paths:
             raise KeyError("Сэмпла нет")
-        _write_index(index)
-    (SAMPLES_DIR / old["filename"]).unlink(missing_ok=True)
+        for path in paths:
+            files.trash(path)
+        sync()
 
 
 def delete_all() -> int:
-    """Удаляет все сэмплы; возвращает их число."""
+    """Отправляет в корзину все сэмплы; возвращает их число."""
     with _lock:
-        index = _read_index()
-        _write_index({})
-    for meta in index.values():
-        if meta.get("filename"):
-            (SAMPLES_DIR / meta["filename"]).unlink(missing_ok=True)
-    return len(index)
+        sync()
+        keys = list(_found)
+        for k in keys:
+            for c in _found[k]:
+                files.trash(folder(c["kind"]) / c["filename"])
+        sync()
+    return len(keys)

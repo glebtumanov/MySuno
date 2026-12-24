@@ -13,6 +13,8 @@ vendor/
 
 # Результаты работы, БД, логи, временные файлы
 data/
+/tracks/
+/samples/
 *.log
 *.db
 *.sqlite*
