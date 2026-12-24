@@ -33,7 +33,7 @@ async function api(path, opts = {}) {
 /* ===================== состояние ===================== */
 const S = {
   presets: null, settings: null, hw: null, engine: null,
-  folders: [], totals: { total: 0, unfiled: 0 }, currentFolder: "*", libModel: "*",   // "*" — все треки, "" — без папки, иначе путь папки
+  folders: [], totals: { total: 0, unfiled: 0 }, currentFolder: "*", libModel: "*", libAge: 0,   // "*" — все треки, "" — без папки, иначе путь папки
   libRev: null, selected: new Set(), selAnchor: null, openDetails: new Set(), dragging: null,
   tracks: [], trackCache: {}, jobs: [], prevJobStatus: {},
   queue: [], queueIdx: -1, playingId: null,
@@ -681,10 +681,24 @@ function trackFacts(t) {
   };
 }
 
+/* Параметры трека повторяют его только на той же модели. Сравниваем с моделью, которая сделает следующую песню
+   (для каверов при Flash это turbo). Пустая строка — загружать можно, иначе — объяснение для подсказки */
+function reuseBlocked(t) {
+  const now = modelCaps(isCover(t) ? "cover" : "create").name;
+  if (!t.model || t.model === now) return "";
+  return `Трек сделан на ${ditLabel(t.model)}, а сейчас ${isCover(t) ? "каверы делает" : "выбрана"} ${ditLabel(now)}. `
+    + `Чтобы загрузить его параметры, выберите ${ditLabel(t.model)} в «Настройки → Диффузионная модель».`;
+}
+const reuseButton = (t, attr) => {
+  const why = reuseBlocked(t);
+  return `<button class="btn icon" ${attr}="reuse" title="${esc(why || reuseTitle(t))}"${why ? " disabled" : ""}>↻</button>`;
+};
+
 const reuseTitle = (t) => (isCover(t) ? "Загрузить в кавер-редактор со всеми параметрами этого кавера"
   : "Загрузить в редактор со всеми параметрами этой композиции");
 
 function loadTrack(t) {
+  if (reuseBlocked(t)) return;
   if (isCover(t)) applyTrackToCover(t); else applyTrackToForm(t);
 }
 
@@ -764,7 +778,7 @@ function jobsHtml() {
         </div>
         <div class="jt-actions">
           ${rateButtons(t)}
-          <button class="btn icon" data-qact="reuse" title="${reuseTitle(t)}">↻</button>
+          ${reuseButton(t, "data-qact")}
           <button class="btn icon danger" data-qact="del" title="Удалить в корзину">🗑</button>
         </div>
         <div class="jt-seek" title="Перемотать"><i style="width:${on && t.duration ? (cur / t.duration) * 100 : 0}%"></i></div>
@@ -912,6 +926,7 @@ async function libraryChanged(rev) {
   S.libRev = rev;
   if (first) return;
   await refreshTrackCache();
+  S.cacheRev = rev;
   if (S.playingId && !S.playingId.startsWith("smp:")) {
     const t = S.trackCache[S.playingId];
     if (t) $("#pTitle").textContent = t.title; else stopPlayer();
@@ -1173,14 +1188,17 @@ async function loadLibrary() {
     S.currentFolder = "*";   // папку удалили или переименовали на диске
     [f, t] = await load();
   }
+  if (S.cacheRev !== f.revision) { await refreshTrackCache(); S.cacheRev = f.revision; }   // по кэшу считаются счётчики фильтра времени
   S.libRev = f.revision;
   S.folders = f.folders; S.totals = { total: f.total, unfiled: f.unfiled }; S.libRoot = f.root;
-  S.tracks = sortTracks(t.tracks);
+  S.tracks = sortTracks(t.tracks.filter((x) => isRecent(x)));
+  if (S.libAge) countRecent(f);
   S.tracks.forEach((x) => (S.trackCache[x.id] = x));
   const shown = new Set(S.tracks.map((x) => x.id));
   for (const set of [S.selected, S.openDetails]) for (const id of [...set]) if (!shown.has(id)) set.delete(id);
   fillFolderSelect();
   renderModelFilter(f.models || []);
+  renderAgeFilter();
   renderFolders();
   renderTracks();
 }
@@ -1213,6 +1231,53 @@ $("#libModel").addEventListener("click", (e) => {
   try { localStorage.setItem("libModel", S.libModel); } catch { /* ok */ }
   loadLibrary();
 });
+
+/* Фильтр по времени генерации: готовые промежутки от текущего момента, в часах */
+const AGES = [[1, "1 час"], [2, "2 часа"], [3, "3 часа"], [6, "6 часов"], [12, "12 часов"], [24, "1 день"], [48, "2 дня"], [72, "3 дня"],
+  [168, "Неделя"], [336, "2 недели"], [720, "Месяц"], [2160, "3 месяца"], [4320, "Полгода"], [8760, "Год"]];
+const isRecent = (t, hours = S.libAge) => !hours || t.created_at >= Date.now() / 1000 - hours * 3600;
+const RATED = { all: () => true, visible: (r) => r >= 0, liked: (r) => r === 1, disliked: (r) => r === -1, unrated: (r) => !r };   // как на сервере
+
+/* Все треки, подходящие под фильтр оценки, а при model = true — и под фильтр модели */
+const ratedTracks = (model) => Object.values(S.trackCache).filter((t) => RATED[$("#libRating").value](t.rating || 0)
+  && (!model || S.libModel === "*" || (t.model || "") === S.libModel));
+
+/* Счётчики папок и моделей с сервера времени не учитывают — пересчитываем по кэшу */
+function countRecent(f) {
+  const recent = ratedTracks(true).filter((t) => isRecent(t)), inFolder = (path) => recent.filter((t) => t.folder === path).length;
+  S.totals = { total: recent.length, unfiled: inFolder("") };
+  S.folders = f.folders.map((x) => ({ ...x, count: inFolder(x.path) }));
+  const models = {};
+  for (const t of ratedTracks(false)) if (isRecent(t)) models[t.model || ""] = (models[t.model || ""] || 0) + 1;
+  f.models = Object.entries(models).map(([id, count]) => ({ id, count })).sort((a, b) => b.count - a.count);
+}
+
+/* Пустые промежутки недоступны, а те, что длиннее уже охватившего все треки, не показываются: они ничего не меняют */
+function renderAgeFilter() {
+  const list = ratedTracks(true), buttons = [];
+  let covered = false;
+  for (const [hours, name] of AGES) {
+    const n = list.filter((t) => isRecent(t, hours)).length, on = S.libAge === hours;
+    if (!covered || on) {
+      buttons.push(`<button type="button" data-age="${hours}" class="${on ? "on" : ""}" aria-pressed="${on}"${n || on ? "" : " disabled"} title="${n || on ? "Созданные за этот срок, считая от текущего момента" : "За этот срок треков нет"}">${name}${n ? `<span class="cnt">${n}</span>` : ""}</button>`);
+    }
+    if (n === list.length) covered = true;
+  }
+  $("#libAge").innerHTML = `<button type="button" data-age="0" class="${S.libAge ? "" : "on"}" aria-pressed="${!S.libAge}">За всё время</button>` + buttons.join("");
+  $("#libAge").hidden = !Object.keys(S.trackCache).length;
+}
+$("#libAge").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  S.libAge = Number(b.dataset.age);
+  S.selected.clear();
+  try { sessionStorage.setItem("libAge", S.libAge); } catch { /* ok */ }   // до закрытия вкладки: завтра «последний час» был бы пуст
+  loadLibrary();
+});
+setInterval(() => {   // время идёт: треки выходят из выбранного промежутка сами
+  if (document.hidden || S.dragging || !$("#view-library").classList.contains("active") || !S.libRoot) return;
+  if (S.tracks.some((t) => !isRecent(t))) loadLibrary(); else renderAgeFilter();
+}, 30000);
 
 function renderFolders() {
   const def = $("#f-folder").value;
@@ -1282,7 +1347,11 @@ $("#libReveal").addEventListener("click", async () => {
 });
 
 let searchTimer = null;
-try { S.libModel = localStorage.getItem("libModel") ?? "*"; } catch { /* ok */ }
+try {
+  S.libModel = localStorage.getItem("libModel") ?? "*";
+  const age = Number(sessionStorage.getItem("libAge"));
+  if (AGES.some(([h]) => h === age)) S.libAge = age;
+} catch { /* ok */ }
 $("#libSearch").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadLibrary, 250); });
 for (const [sel, key, def] of [["#libRating", "libRating", "visible"], ["#libSort", "libSort", "new"]]) {
   try { $(sel).value = localStorage.getItem(key) || def; } catch { /* ok */ }
@@ -1296,7 +1365,7 @@ for (const [sel, key, def] of [["#libRating", "libRating", "visible"], ["#libSor
 function renderTracks() {
   const box = $("#trackList");
   if (!S.tracks.length) {
-    box.innerHTML = `<div class="empty">${$("#libSearch").value.trim() ? "Ничего не найдено." : S.libModel !== "*" ? "Здесь нет треков выбранной модели." : "Здесь пока нет треков. Сюда можно положить и свои файлы — через Проводник."}</div>`;
+    box.innerHTML = `<div class="empty">${$("#libSearch").value.trim() ? "Ничего не найдено." : S.libModel !== "*" || S.libAge ? "Здесь нет треков, подходящих под выбранные фильтры." : "Здесь пока нет треков. Сюда можно положить и свои файлы — через Проводник."}</div>`;
     syncSelection();
     return;
   }
@@ -1313,7 +1382,7 @@ function renderTracks() {
         <select data-act="move" title="Переместить в папку">${folderOptions(t.folder)}</select>
         <button class="btn icon" data-act="rename" title="Переименовать файл (F2)">✎</button>
         <button class="btn icon" data-act="info" title="Подробности">ⓘ</button>
-        ${t.external ? "" : `<button class="btn icon" data-act="reuse" title="${reuseTitle(t)}">↻</button>`}
+        ${t.external ? "" : reuseButton(t, "data-act")}
         <button class="btn icon" data-act="cover" title="Сделать кавер на этот трек">🎤</button>
         <button class="btn icon" data-act="reveal" title="Показать в Проводнике">📂</button>
         <a class="btn icon" href="/api/tracks/${esc(t.id)}/download" title="Скачать (метаданные внутри файла)" download>⬇</a>

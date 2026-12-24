@@ -28,12 +28,12 @@ h3 { margin: 14px 0 10px; font-size: 16px; }
 .field-hint { margin: 0 0 14px; }
 .model-hint { margin: -6px 0 16px; }
 
-/* ---------- модель: у каждой свой яркий цвет ---------- */
-.m-turbo { --model: #ffb224; }
-.m-sft { --model: #36e2a0; }
-.m-base { --model: #45c8ff; }
-.m-flash { --model: #ff6bb5; }
-.m-other { --model: #e3f04b; }
+/* ---------- модель: у каждой свой неоновый цвет ---------- */
+.m-turbo { --model: #ffea19; }   /* жёлтый */
+.m-sft { --model: #39ff14; }     /* зелёный */
+.m-base { --model: #04d9ff; }    /* циан */
+.m-flash { --model: #bc13fe; --model-ink: #fff; }   /* фиолетовый — только для Flash */
+.m-other { --model: #fe59c2; }   /* фуксия — прочие модели */
 .model-tag { color: var(--model); font-weight: 700; }
 
 /* ---------- верхняя панель ---------- */
@@ -164,6 +164,7 @@ details:not([open]) > summary::before { transform: none; }
 }
 .btn:hover { border-color: var(--accent-2); }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
+.btn.icon:disabled { opacity: .3; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .btn.primary:hover { filter: brightness(1.1); }
 .btn.big { padding: 12px 28px; font-size: 16px; }
@@ -251,8 +252,11 @@ details:not([open]) > summary::before { transform: none; }
 }
 .model-filter button:hover { border-color: var(--model, var(--accent-2)); }
 .model-filter button.on { background: var(--model, var(--accent)); border-color: var(--model, var(--accent)); color: #fff; }
-.model-filter button[class*="m-"].on { color: #14161f; }
+.model-filter button[class*="m-"].on { color: var(--model-ink, #14161f); }
 .model-filter .cnt { font-weight: 400; opacity: .75; }
+.model-filter button:disabled { opacity: .4; cursor: not-allowed; border-color: var(--line); }
+.model-filter + .age-filter { margin-top: -4px; }
+.age-filter button { padding: 4px 10px; font-size: 12.5px; font-weight: 500; }
 .tracks-head h3 { margin: 0; flex: 1; }
 .tracks-head input { max-width: 320px; }
 .tracks-head select { width: auto; }
