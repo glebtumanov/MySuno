@@ -33,7 +33,7 @@ async function api(path, opts = {}) {
 /* ===================== состояние ===================== */
 const S = {
   presets: null, settings: null, hw: null, engine: null,
-  folders: [], totals: { total: 0, unfiled: 0 }, currentFolder: "*",   // "*" — все треки, "" — без папки, иначе путь папки
+  folders: [], totals: { total: 0, unfiled: 0 }, currentFolder: "*", libModel: "*",   // "*" — все треки, "" — без папки, иначе путь папки
   libRev: null, selected: new Set(), selAnchor: null, openDetails: new Set(), dragging: null,
   tracks: [], trackCache: {}, jobs: [], prevJobStatus: {},
   queue: [], queueIdx: -1, playingId: null,
@@ -187,8 +187,9 @@ function caretXY(ta, pos) {
   return xy;
 }
 
-/* Автодополнение жанров в поле описания; onChange(parsed) — после каждого изменения текста */
-function genreAutocomplete(ta, { allowNeg, onChange, noteText = "" }) {
+/* Автодополнение жанров в поле описания; onChange(parsed) — после каждого изменения текста.
+   canExclude() — можно ли сейчас исключать жанры (зависит от модели); если нет — после «-» показывается noteText() */
+function genreAutocomplete(ta, { allowNeg, onChange, canExclude = () => allowNeg, noteText = () => "" }) {
   const box = document.createElement("div");
   box.className = "gac";
   box.hidden = true;
@@ -208,7 +209,7 @@ function genreAutocomplete(ta, { allowNeg, onChange, noteText = "" }) {
         const q = before.slice(i + 1);
         if (/^\s/.test(q)) return null;   // «текст - текст» — обычное тире, не жанр
         // исключать жанры здесь нельзя — подсказываем почему (только сразу после минуса, дальше не мешаем)
-        if (ch === "-" && !allowNeg) return q.length <= 2 ? { start: i, sign: ch, q, note: true } : null;
+        if (ch === "-" && !canExclude()) return q.length <= 2 ? { start: i, sign: ch, q, note: true } : null;
         return { start: i, sign: ch, q: q.toLowerCase() };
       }
     }
@@ -233,7 +234,7 @@ function genreAutocomplete(ta, { allowNeg, onChange, noteText = "" }) {
 
   function render() {
     if (ctx.note) {
-      box.innerHTML = `<div class="gac-note">${esc(noteText)}</div>`;
+      box.innerHTML = `<div class="gac-note">${esc(noteText())}</div>`;
       return place();
     }
     box.innerHTML = `<div class="gac-head">${ctx.sign === "+" ? "Добавить жанр" : "Исключить жанр"}</div>` +
@@ -318,12 +319,12 @@ function genreAutocomplete(ta, { allowNeg, onChange, noteText = "" }) {
 }
 
 /* Строка под полем: выбранные жанры (и исключённые) с крестиком — убрать токен из текста */
-function renderGenreLine(box, ta, parsed, allowNeg) {
+function renderGenreLine(box, ta, parsed, allowNeg, canExclude = allowNeg) {
   const label = Object.fromEntries(S.presets.genres.map((g) => [g.id, g.label]));
   const chip = (id, cls) => `<span class="gchip ${cls}">${cls === "neg" ? "−" : "+"}${esc(label[id])}` +
     `<button type="button" data-gdel="${esc(id)}" title="Убрать">✕</button></span>`;
   const parts = parsed.genres.map((id) => chip(id, "pos")).concat(allowNeg ? parsed.neg.map((id) => chip(id, "neg")) : []);
-  box.innerHTML = parts.length ? parts.join("") : `<span class="hint">Наберите <b>+</b>, чтобы добавить жанр${allowNeg ? ", <b>-</b> — чтобы исключить" : ""}</span>`;
+  box.innerHTML = parts.length ? parts.join("") : `<span class="hint">Наберите <b>+</b>, чтобы добавить жанр${canExclude ? ", <b>-</b> — чтобы исключить" : ""}</span>`;
   box.onclick = (e) => {
     const b = e.target.closest("[data-gdel]");
     if (!b) return;
@@ -371,12 +372,12 @@ function syncCreateGenres() {
 function syncChips() {
   setChipSummary($("#moodSum"), S.presets.moods, S.moods);
   renderTagWarnings();
-  renderGenreLine($("#f-genreLine"), $("#f-prompt"), { genres: [...S.genres], neg: [...S.neg] }, true);
-  $("#f-negHint").hidden = !S.neg.size;
+  renderGenreLine($("#f-genreLine"), $("#f-prompt"), { genres: [...S.genres], neg: [...S.neg] }, true, modelCaps("create").negative);
   $$("#moodChips .chip").forEach((c) => c.classList.toggle("on", S.moods.has(c.dataset.id)));
   $$("#vocalSeg button").forEach((b) => b.classList.toggle("on", b.dataset.id === S.vocal));
   $("#f-lyrics").disabled = S.vocal === "none";
   $("#f-autolyrics").disabled = S.vocal === "none";
+  fitForm("create");
 }
 
 /* Режимы качества: сколько вариантов генерировать и выбирать ли лучший автоматически */
@@ -410,7 +411,9 @@ function initCreate() {
       saveAdv();
     });
   }
-  genreAutocomplete($("#f-prompt"), { allowNeg: true, onChange: () => { syncCreateGenres(); syncChips(); } });
+  genreAutocomplete($("#f-prompt"), { allowNeg: true, canExclude: () => modelCaps("create").negative,
+    noteText: () => (modelCaps("create").flash ? `${ditLabel(FLASH)} не умеет исключать жанры. Просто не добавляйте ненужный жанр.`
+      : "Исключать жанры умеет только языковая модель (LM), а она выключена в настройках."), onChange: () => { syncCreateGenres(); syncChips(); } });
   chipGroup($("#moodChips"), p.moods, S.moods);
   $("#vocalSeg").innerHTML = p.vocals.map((v) => `<button type="button" data-id="${esc(v.id)}">${esc(v.label)}</button>`).join("");
   $("#vocalSeg").addEventListener("click", (e) => {
@@ -449,7 +452,7 @@ function loadAdv() {
 }
 function saveAdv() {
   const v = {};
-  for (const [k, sel] of Object.entries(ADV_FIELDS)) v[k] = $(sel + "-auto")?.checked ? "" : $(sel).value;
+  for (const [k, sel] of Object.entries(ADV_FIELDS)) v[k] = k === "steps" ? wantedSteps(sel) : $(sel + "-auto")?.checked ? "" : $(sel).value;
   for (const [k, sel] of Object.entries(ADV_CHECKS)) v[k] = $(sel).checked;
   try { localStorage.setItem("advanced", JSON.stringify(v)); } catch { /* ok */ }
 }
@@ -468,6 +471,7 @@ function syncQualityFromBatch() {
   const match = Object.keys(QUALITY).find((k) => QUALITY[k].batch === n);
   S.quality = match || "custom";
   $$("#qualitySeg button").forEach((b) => b.classList.toggle("on", b.dataset.q === match));
+  $("#qualityHint").textContent = match ? QUALITY[match].hint : "";
 }
 
 function setDefaultFolder(path) {
@@ -511,7 +515,7 @@ function syncOpt(el) {
 function setOpt(sel, v) {
   const el = $(sel), auto = $(sel + "-auto"), empty = v == null || v === "";
   if (auto) auto.checked = empty;
-  if (!empty) el.value = v;
+  if (!empty) { el.value = v; el.dataset.want = v; }
   syncOpt(el);
 }
 /* Переключатель (data-seg="#id") над скрытым полем со значением */
@@ -521,7 +525,7 @@ function setSeg(sel, v) {
 }
 
 function initAdvControls() {
-  for (const el of $$(".adv-grid input[type=range]")) { el.addEventListener("input", () => syncOpt(el)); syncOpt(el); }
+  for (const el of $$(".adv-grid input[type=range]")) { el.addEventListener("input", () => { el.dataset.want = el.value; syncOpt(el); }); syncOpt(el); }
   for (const auto of $$(".adv-head .auto input")) {
     const el = $("#" + auto.id.replace(/-auto$/, ""));
     auto.addEventListener("change", () => {
@@ -553,7 +557,7 @@ async function onGenerate(e) {
   e.preventDefault();
   const msg = $("#formMsg");
   msg.className = "form-msg"; msg.textContent = "";
-  const body = { ...S.extra, ...createFormState() };   // S.extra — параметры загруженного трека, которых нет в форме
+  const body = dropUnavailable({ ...S.extra, ...createFormState() }, modelCaps("create"));   // S.extra — параметры загруженного трека, которых нет в форме
   saveAdv();   // параметры этой композиции — по умолчанию для следующих
   $("#genBtn").disabled = true;
   // N композиций = N отдельных задач: seed пустой — у каждой свой случайный, задан — seed, seed+1, …
@@ -618,8 +622,7 @@ function applyRequestToForm(req, { show = true } = {}) {
   $("#f-temp").value = req.temperature ?? 0.85; $("#tempLabel").textContent = Number($("#f-temp").value).toFixed(2);
   setOpt("#f-steps", req.steps); setOpt("#f-guidance", req.guidance ?? 7);
   setOpt("#f-seed", req.seed); setOpt("#f-batch", req.batch || 1); setOpt("#f-bpm", req.bpm);
-  { const n = req.batch || 1; const m = Object.keys(QUALITY).find((k) => QUALITY[k].batch === n);
-    S.quality = m || "custom"; $$("#qualitySeg button").forEach((b) => b.classList.toggle("on", b.dataset.q === m)); }
+  syncQualityFromBatch();
   setSeg("#f-format", req.format || ""); $("#f-sampler").value = req.sampler || "";
   if (req.folder !== undefined) {
     S.prefFolder = req.folder || "";
@@ -782,11 +785,11 @@ function jobsHtml() {
   }).join("");
 }
 
-/* ===================== оценки и удаление треков (общие для очереди и архива) ===================== */
+/* ===================== оценки и удаление треков (общие для очереди и вкладки «Треки») ===================== */
 function rateButtons(t) {
   const r = t.rating || 0;
   return `<button class="btn icon rate like${r === 1 ? " on" : ""}" data-qact="like" title="${r === 1 ? "Снять лайк" : "Нравится"}">👍</button>` +
-    `<button class="btn icon rate dislike${r === -1 ? " on" : ""}" data-qact="dislike" title="${r === -1 ? "Снять дизлайк" : "Не нравится — убрать из очереди и скрыть в архиве"}">👎</button>`;
+    `<button class="btn icon rate dislike${r === -1 ? " on" : ""}" data-qact="dislike" title="${r === -1 ? "Снять дизлайк" : "Не нравится — убрать из очереди и скрыть в «Треках»"}">👎</button>`;
 }
 
 async function rateTrack(t, value) {
@@ -805,7 +808,7 @@ async function deleteTracks(list) {
   const many = list.length > 1;
   const ok = await dialog({ title: many ? `Удалить ${countTracks(list.length)}?` : "Удалить трек?", ok: "Удалить", danger: true,
     text: `${many ? "Файлы будут перемещены" : `«${list[0].title}» будет перемещён`} в корзину Windows. Восстановите ${many ? "их" : "его"} оттуда — `
-      + `${many ? "треки вернутся" : "трек вернётся"} в архив вместе с параметрами и оценкой.` });
+      + `${many ? "треки вернутся" : "трек вернётся"} на место вместе с параметрами и оценкой.` });
   if (!ok) return;
   await forEachTrack(list, async (t) => {
     await api(`/tracks/${t.id}`, { method: "DELETE" });
@@ -902,7 +905,7 @@ async function poll() {
   pollTimer = setTimeout(poll, busy ? 1000 : live ? 1500 : 3000);
 }
 
-/* Архив изменился — здесь, в другой вкладке браузера или прямо на диске */
+/* Треки изменились — здесь, в другой вкладке браузера или прямо на диске */
 async function libraryChanged(rev) {
   if (S.dragging) return;   // не перерисовываем список под рукой — подхватим на следующем опросе
   const first = S.libRev === null;
@@ -933,6 +936,139 @@ function ditLabel(name) {
   const words = { turbo: "Turbo", sft: "SFT", base: "Base", xl: "XL" };
   const variant = m[3].split("-").filter(Boolean).map((w) => words[w] || w.toUpperCase()).join(" ");
   return `ACE-Step ${m[1]}.${m[2]}` + (variant ? ` / ${variant}` : "");
+}
+
+/* Название модели её цветом: у turbo, sft, base и Flash он свой */
+const modelClass = (name) => "m-" + (name === FLASH ? "flash" : (/turbo|sft|base/.exec(name) || ["other"])[0]);
+const modelTag = (name) => `<b class="model-tag ${modelClass(name)}">${esc(ditLabel(name))}</b>`;
+
+/* ===================== что умеет выбранная модель ===================== */
+/* Недоступные модели настройки в формах скрываются (data-cap="…"), слишком тяжёлые или неподходящие — предупреждение
+   над кнопкой. Значения скрытых полей сохраняются и вернутся вместе с моделью, которая их понимает. */
+const COVER_FALLBACK = "acestep-v15-turbo";   // Flash каверы не умеет — их делает turbo (engine.COVER_FALLBACK)
+const SLOW_SECONDS = 600;                     // с какой длительности счёта предупреждать
+
+function modelCaps(kind) {
+  const s = S.settings, cover = kind === "cover";
+  const name = cover && s.dit_model === FLASH ? COVER_FALLBACK : s.dit_model;
+  const flash = name === FLASH, turbo = /turbo/.test(name);
+  const lm = s.lm_model !== "none" && !(s.lm_model === "auto" && s.device === "cpu");   // как в engine.resolve_plan
+  return {
+    name, flash, turbo, lm,
+    maxSteps: flash ? 100 : turbo ? 8 : 200,
+    autoSteps: flash ? 16 : turbo ? 8 : cover && C.mode === "edit" ? 60 : 50,
+    guidance: !flash && !turbo,
+    sampler: !flash,
+    thinking: !flash && lm,
+    negative: !flash && lm,
+    autolyrics: flash || lm,   // тексты для Flash пишет LM ACE-Step независимо от настройки LM
+    temperature: flash ? wantsAutoLyrics() : lm,
+    edit: lm,                  // «Перекраске» нужно описание исходника от LM
+  };
+}
+
+const wantsAutoLyrics = () => S.vocal !== "none" && $("#f-autolyrics").checked && !$("#f-lyrics").value.trim();
+
+/* Число шагов, которое выбрал пользователь, даже если текущая модель столько не умеет; "" — авто */
+const wantedSteps = (sel) => ($(sel + "-auto").checked ? "" : $(sel).dataset.want || $(sel).value);
+
+/* Подгоняет форму («create» или «cover») под модель: что видно, предел шагов, подсказки и предупреждения */
+function fitForm(kind) {
+  if (!S.settings || !S.presets) return;
+  const pre = kind === "cover" ? "c" : "f";
+  if (kind === "cover" && !modelCaps(kind).lm && C.mode === "edit") setCoverMode("auto", false);
+  const caps = modelCaps(kind);
+  for (const el of $$(`#view-${kind} [data-cap]`)) el.hidden = !caps[el.dataset.cap];
+  const steps = $(`#${pre}-steps`);
+  if (Number(steps.max) !== caps.maxSteps || !steps.dataset.fit) {
+    steps.max = caps.maxSteps;
+    steps.dataset.fit = "1";
+    const marks = caps.maxSteps <= 10 ? [1, 2, 4, 6, 8] : [1, 0.25, 0.5, 0.75, 1].map((x, i) => (i ? caps.maxSteps * x : 1));
+    $(`#${pre}-stepsTicks`).innerHTML = marks.map((v) => `<option value="${v}"></option>`).join("");
+  }
+  steps.value = Math.min(Number(steps.dataset.want) || caps.autoSteps, caps.maxSteps);
+  syncOpt(steps);
+  $(`#${pre}-stepsAuto`).textContent = `авто (${caps.autoSteps})`;
+  const maker = `<a href="https://acemusic.ai" target="_blank" rel="noopener">ACE Music</a>`;   // ссылку требует лицензия Flash
+  if (kind === "create") {
+    $("#f-modelHint").innerHTML = `Модель: ${modelTag(caps.name)}${caps.flash ? ` от ${maker}` : ""}. Показаны только настройки, которые на неё действуют.`;
+    $("#f-tempHint").textContent = caps.flash ? "Действует только на автоматический текст песни: музыку Flash планирует сама."
+      : "Выше — разнообразнее и рискованнее. Действует при включённом LM-планировании и на автотекст.";
+    $("#f-prompt").placeholder = "Например: +Jazz грустная лирическая песня про осенний дождь, фортепиано и струнные\n+ — добавить жанр"
+      + (caps.negative ? ", - — исключить жанр" : "");
+    $("#f-negHint").hidden = !S.neg.size || !caps.negative;
+  } else {
+    $("#c-modelHint").innerHTML = `Модель: ${modelTag(caps.name)}.${S.settings.dit_model === FLASH ? ` ${esc(ditLabel(FLASH))} каверы не умеет, поэтому их делает ACE-Step.` : ""}`;
+  }
+  const warn = modelWarnings(kind, caps), box = $(`#${pre}-modelWarn`);
+  box.hidden = !warn.length;
+  box.innerHTML = warn.map((t) => `<div>⚠ ${esc(t)}</div>`).join("");
+}
+const fitForms = () => { fitForm("create"); fitForm("cover"); };
+
+/* Примерное время счёта, с: на каждую секунду песни — постоянная часть (LM, декодер, оценка) и цена шага диффузии.
+   Замеры на RTX 5070 Ti; на другой видеокарте числа другие, но порядок тот же. */
+function estimateSeconds(kind, caps, { duration, batch, steps }) {
+  const [base, step] = caps.flash ? [0.36, 0.0092] : [kind === "cover" ? 0.11 : 0.065, caps.turbo ? 0.0013 : 0.0024];
+  return duration * batch * (base + step * steps);
+}
+
+function humanTime(sec) {
+  const min = Math.max(1, Math.round(sec / 60));
+  return min < 60 ? `${min} мин` : `${Math.floor(min / 60)} ч${min % 60 ? ` ${min % 60} мин` : ""}`;
+}
+
+function modelWarnings(kind, caps) {
+  const out = [], pre = kind === "cover" ? "c" : "f", label = ditLabel(caps.name), cover = kind === "cover";
+  const want = Number(wantedSteps(`#${pre}-steps`)) || 0, steps = Math.min(want || caps.autoSteps, caps.maxSteps);
+  const duration = cover ? (C.source ? C.end - C.start : 0) : Number($("#f-duration").value);
+  const variants = Number($(`#${pre}-batch`).value) || 1, batch = cover && C.mode === "auto" && caps.lm ? Math.max(2, variants) : variants;
+  const count = cover ? 1 : Number($("#f-count").value) || 1;
+
+  if (caps.flash && S.settings.device === "cpu") out.push(`${label} работает только на видеокарте, а в настройках выбран CPU: генерация не запустится`);
+
+  if (S.settings.device !== "cpu") {
+    const total = estimateSeconds(kind, caps, { duration, batch, steps }) * count;
+    if (total >= SLOW_SECONDS) {
+      const what = [count > 1 ? `композиций: ${count}` : "", batch > 1 ? `вариантов: ${batch}` : "", `длительность ${fmtTime(duration)}`, `шагов: ${steps}`];
+      const light = estimateSeconds(kind, caps, { duration, batch: 1, steps: Math.min(steps, caps.autoSteps) });
+      out.push(`Это займёт примерно ${humanTime(total)} (${what.filter(Boolean).join(", ")}).`
+        + (total > light * 1.5 ? ` Одна композиция без выбора лучшего${steps > caps.autoSteps ? " и с шагами «авто»" : ""} — около ${humanTime(light)}` : ""));
+    }
+  }
+
+  if (want > caps.maxSteps) out.push(`Выбрано шагов: ${want}, но ${label} делает не больше ${caps.maxSteps} — будет ${caps.maxSteps}`);
+  if (caps.flash && steps > 32) out.push(`Шагов: ${steps}. ${label} рассчитана на 16: звук рендерится дольше, а выигрыш в качестве не гарантирован`);
+  else if (caps.flash && steps < 8) out.push(`Шагов: ${steps}. ${label} рассчитана на 16, при таком числе звук может выйти грубым`);
+  else if (caps.turbo && steps < 8) out.push(`Шагов: ${steps}. ${label} обучена ровно на 8, при меньшем числе звук может выйти грубым`);
+  else if (!caps.flash && !caps.turbo && steps < 32) out.push(`Шагов: ${steps}. Для ${label} рекомендуется 32–64, при меньшем числе звук может выйти сырым`);
+  else if (!caps.flash && !caps.turbo && steps > 100) out.push(`Шагов: ${steps}. Для ${label} рекомендуется 32–64, дальше растёт в основном время`);
+
+  const guidance = Number($(`#${pre}-guidance`).value);
+  if (caps.guidance && guidance > 9) out.push(`Guidance ${guidance}: рекомендуется 5–9, выше звук может стать резким`);
+  if (cover) return out;
+
+  if (caps.temperature && Number($("#f-temp").value) > 1.2) out.push(`Температура ${Number($("#f-temp").value).toFixed(2)}: выше 1.2 LM чаще сбивается`);
+  if (!caps.flash && duration > 240) out.push(`Длиннее 4 минут ${label} чаще повторяется и теряет структуру песни`);
+  const bpm = numOrNull("#f-bpm");
+  if (bpm && (bpm < 60 || bpm > 180)) out.push(`BPM ${bpm}: модели увереннее держат темп 60–180`);
+  if (caps.flash && S.vocal !== "none" && $("#f-prompt").value.trim().length + $("#f-lyrics").value.trim().length > 3800) {
+    out.push(`Описание и текст песни вместе близки к пределу ${label} в 4096 символов: генерация может не запуститься`);
+  }
+  if (S.neg.size && !caps.negative) {
+    const names = S.presets.genres.filter((g) => S.neg.has(g.id)).map((g) => g.label).join(", ");
+    out.push(`Исключение жанров (${names}) ${caps.flash ? `на ${label}` : "без LM"} не действует`);
+  }
+  return out;
+}
+
+/* Настройки, скрытые для модели, не уходят в запрос: иначе в параметрах трека осталось бы то, чего не было */
+function dropUnavailable(body, caps) {
+  const out = { ...body };
+  if (!caps.guidance) out.guidance = 7;
+  if (!caps.sampler) out.sampler = null;
+  if (!caps.negative) out.negative_genres = [];
+  return out;
 }
 
 function renderEngineBadge() {
@@ -1022,14 +1158,15 @@ $("#pSeek").addEventListener("change", () => {
 $("#pVol").addEventListener("input", () => (audio.volume = Number($("#pVol").value)));
 audio.volume = 0.9;
 
-/* ===================== «Архив» ===================== */
+/* ===================== «Треки» ===================== */
 /* Файловый менеджер папки tracks/: папки и названия — ровно те, что на диске. Правки в Проводнике видны здесь
    через секунду-две (libraryChanged), правки здесь сразу меняют файлы. */
 async function loadLibrary() {
   const rating = encodeURIComponent($("#libRating").value || "visible");
+  const model = encodeURIComponent(S.libModel);
   const load = () => Promise.all([
-    api(`/folders?rating=${rating}`),
-    api(`/tracks?folder=${encodeURIComponent(S.currentFolder)}&q=${encodeURIComponent($("#libSearch").value)}&rating=${rating}`),
+    api(`/folders?rating=${rating}&model=${model}`),
+    api(`/tracks?folder=${encodeURIComponent(S.currentFolder)}&q=${encodeURIComponent($("#libSearch").value)}&rating=${rating}&model=${model}`),
   ]);
   let [f, t] = await load();
   if (S.currentFolder && S.currentFolder !== "*" && !f.folders.some((x) => x.path === S.currentFolder)) {
@@ -1043,6 +1180,7 @@ async function loadLibrary() {
   const shown = new Set(S.tracks.map((x) => x.id));
   for (const set of [S.selected, S.openDetails]) for (const id of [...set]) if (!shown.has(id)) set.delete(id);
   fillFolderSelect();
+  renderModelFilter(f.models || []);
   renderFolders();
   renderTracks();
 }
@@ -1058,6 +1196,23 @@ function sortTracks(list) {
   const cmp = SORTS[$("#libSort").value];
   return cmp ? [...list].sort(cmp) : list;
 }
+
+/* Переключатель моделей: кнопки — только для моделей, которые есть среди треков (с учётом фильтра оценки) */
+function renderModelFilter(models) {
+  const box = $("#libModel"), total = models.reduce((n, m) => n + m.count, 0);
+  const list = S.libModel === "*" || models.some((m) => m.id === S.libModel) ? models : [...models, { id: S.libModel, count: 0 }];
+  const btn = (id, name, count, cls = "") => `<button type="button" data-model="${esc(id)}" class="${cls}${S.libModel === id ? " on" : ""}" aria-pressed="${S.libModel === id}">${name}<span class="cnt">${count}</span></button>`;
+  box.innerHTML = btn("*", "Все модели", total) + list.map((m) => btn(m.id, m.id ? esc(ditLabel(m.id)) : "Без модели", m.count, m.id ? modelClass(m.id) : "")).join("");
+  box.hidden = !list.length;
+}
+$("#libModel").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  S.libModel = b.dataset.model;
+  S.selected.clear();
+  try { localStorage.setItem("libModel", S.libModel); } catch { /* ok */ }
+  loadLibrary();
+});
 
 function renderFolders() {
   const def = $("#f-folder").value;
@@ -1127,6 +1282,7 @@ $("#libReveal").addEventListener("click", async () => {
 });
 
 let searchTimer = null;
+try { S.libModel = localStorage.getItem("libModel") ?? "*"; } catch { /* ok */ }
 $("#libSearch").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadLibrary, 250); });
 for (const [sel, key, def] of [["#libRating", "libRating", "visible"], ["#libSort", "libSort", "new"]]) {
   try { $(sel).value = localStorage.getItem(key) || def; } catch { /* ok */ }
@@ -1140,7 +1296,7 @@ for (const [sel, key, def] of [["#libRating", "libRating", "visible"], ["#libSor
 function renderTracks() {
   const box = $("#trackList");
   if (!S.tracks.length) {
-    box.innerHTML = `<div class="empty">${$("#libSearch").value.trim() ? "Ничего не найдено." : "Здесь пока нет треков. Сюда можно положить и свои файлы — через Проводник."}</div>`;
+    box.innerHTML = `<div class="empty">${$("#libSearch").value.trim() ? "Ничего не найдено." : S.libModel !== "*" ? "Здесь нет треков выбранной модели." : "Здесь пока нет треков. Сюда можно положить и свои файлы — через Проводник."}</div>`;
     syncSelection();
     return;
   }
@@ -1150,7 +1306,7 @@ function renderTracks() {
       <button class="playbtn" data-act="play">▶</button>
       <div class="t-main">
         <div class="t-title">${esc(t.title)}${isCover(t) ? `<span class="badge">кавер</span>` : ""}${t.external ? `<span class="badge" title="Файл создан не в MySuno: параметров генерации у него нет">свой файл</span>` : ""}${t.pending ? `<span class="badge warn" title="Файл занят другой программой. Оценка и метаданные сохранены и запишутся в него, как только он освободится">ждёт записи</span>` : ""}</div>
-        <div class="t-meta">${showFolder && t.folder ? `📁 ${esc(t.folder)} · ` : ""}${fmtTime(t.duration)} · ${esc(t.fmt.toUpperCase())} · ${fmtDate(t.created_at)}${t.model ? ` · ${esc(ditLabel(t.model))}` : ""}${t.caption || t.prompt ? ` · ${esc(t.caption || t.prompt)}` : ""}</div>
+        <div class="t-meta">${showFolder && t.folder ? `📁 ${esc(t.folder)} · ` : ""}${fmtTime(t.duration)} · ${esc(t.fmt.toUpperCase())} · ${fmtDate(t.created_at)}${t.model ? ` · ${modelTag(t.model)}` : ""}${t.caption || t.prompt ? ` · ${esc(t.caption || t.prompt)}` : ""}</div>
       </div>
       <div class="t-actions">
         ${rateButtons(t).replaceAll("data-qact", "data-act")}
@@ -1342,7 +1498,7 @@ function detailsBox(t) {
   div.className = "track-details";
   div.innerHTML = `
     <div>Файл: ${esc(t.location)} · ${fmtSize(t.size)}</div>
-    ${t.model ? `<div>Модель: <b>${esc(ditLabel(t.model))}</b>${t.lm_model && t.model !== FLASH ? ` + LM ${esc(t.lm_model.replace("acestep-5Hz-lm-", ""))}` : ""}</div>` : ""}
+    ${t.model ? `<div>Модель: ${modelTag(t.model)}${t.lm_model && t.model !== FLASH ? ` + LM ${esc(t.lm_model.replace("acestep-5Hz-lm-", ""))}` : ""}</div>` : ""}
     ${t.external ? `<div>Файл создан не в MySuno — параметров генерации нет.${t.caption ? ` Жанр: ${esc(t.caption)}` : ""}</div>` : `
     <div>Запрос: ${esc(t.prompt || "—")}</div>
     <div>Английский caption: ${esc(t.caption || "—")}</div>`}
@@ -1359,7 +1515,7 @@ function detailsBox(t) {
 
 /* ===================== «Библиотека» звучаний ===================== */
 /* Минутные сэмплы жанров и настроений. Генерируются по одному по запросу и хранятся отдельно
-   от архива: samples/Жанры/Rock.mp3, samples/Настроение/Грустное.mp3. Ключ сэмпла — «вид-id»: genre-rock, mood-sad. */
+   от вкладки «Треки»: samples/Жанры/Rock.mp3, samples/Настроение/Грустное.mp3. Ключ сэмпла — «вид-id»: genre-rock, mood-sad. */
 const LIB = { samples: {}, pending: {}, seconds: 60, rev: null, sig: "", loaded: false, fresh: {}, freshTimer: null };
 const SMP_SECTIONS = [
   { kind: "genre", title: "Жанры", items: () => byAlphabet(S.presets.genres), set: () => S.genres },
@@ -1626,6 +1782,7 @@ function syncCoverChips() {
   $("#c-vocalHint").textContent = C.vocal === "none" ? "Инструментальная версия — текст не используется."
     : noText ? "Текста нет — получится инструментал. Тип голоса применится, когда добавите текст слева."
     : "Голос, которым будет спет новый текст.";
+  fitForm("cover");
 }
 
 /* Способы кавера (замеры: scripts/cover_lab.py) */
@@ -1675,7 +1832,7 @@ function saveCoverPrefs() {
 function initCover() {
   const p = S.presets;
   genreAutocomplete($("#c-prompt"), { allowNeg: false,
-    noteText: "В каверах исключить жанр нельзя: мелодию и структуру задаёт исходник, языковая модель не участвует, "
+    noteText: () => "В каверах исключить жанр нельзя: мелодию и структуру задаёт исходник, языковая модель не участвует, "
       + "а исключение жанра в ACE работает только через неё. Просто не добавляйте ненужный жанр.", onChange: (pg) => { setTo(C.genres, pg.genres); syncCoverChips(); } });
   chipGroup($("#c-moodChips"), p.moods, C.moods, { sync: syncCoverChips });
   $("#c-vocalSeg").innerHTML = p.vocals.map((v) => `<button type="button" data-id="${esc(v.id)}">${esc(v.label)}</button>`).join("");
@@ -1686,6 +1843,7 @@ function initCover() {
     const n = Number($("#c-batch").value) || 1, m = Object.keys(QUALITY).find((k) => QUALITY[k].batch === n);
     C.quality = m || "custom";
     $$("#c-qualitySeg button").forEach((b) => b.classList.toggle("on", b.dataset.q === m));
+    $("#c-qualityHint").textContent = m ? coverQualityHint(m) : "";
   });
   $("#c-strengthSeg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setStrength(b.dataset.v); });
   $("#c-strength").addEventListener("input", () => setStrength($("#c-strength").value));
@@ -1954,7 +2112,7 @@ function renderSourcePanel() {
   }).join("");
   const empty = q ? "Ничего не найдено"
     : SP.tab === "uploads" ? "Загруженных файлов пока нет — перетащите сюда песню, на которую хотите сделать кавер"
-    : "В архиве пока нет треков";
+    : "Готовых треков пока нет";
   $("#c-spList").innerHTML = pending + rows || `<div class="sp-empty">${esc(empty)}</div>`;
   spSyncPlaying();
 }
@@ -1996,7 +2154,7 @@ async function spRename(it) {
 
 async function spDelete(it) {
   const text = `Файл «${it.name}» будет удалён с диска.` + (it.covers
-    ? ` Сделанные из него каверы (${it.covers}) останутся в архиве, но повторить их с этим исходником не получится.` : "");
+    ? ` Сделанные из него каверы (${it.covers}) останутся в «Треках», но повторить их с этим исходником не получится.` : "");
   if (!(await dialog({ title: "Удалить исходник?", text, ok: "Удалить", danger: true }))) return;
   try { await api(`/sources/${it.id}`, { method: "DELETE" }); } catch (err) { alert(err.message); }
   if (SP.playing === it.key) { srcPrev.pause(); srcPrev.removeAttribute("src"); SP.playing = null; }
@@ -2060,7 +2218,7 @@ async function setCoverSource(src, decoded = null, sel = null) {
   renderSourcePanel();
   if (!src) { coverPrev.removeAttribute("src"); return; }
   $("#c-srcName").textContent = src.name;
-  $("#c-srcInfo").textContent = `${src.kind === "upload" ? "загруженный файл" : "трек из архива"} · ${fmtTime(src.duration)}`;
+  $("#c-srcInfo").textContent = `${src.kind === "upload" ? "загруженный файл" : "готовый трек"} · ${fmtTime(src.duration)}`;
   coverPrev.src = src.url;
   const max = (S.settings && S.settings.max_duration) || 300;
   C.start = sel ? sel.start || 0 : 0;
@@ -2102,6 +2260,7 @@ function updateSel() {
   lab.textContent = `Фрагмент ${fmtTime(len)}` + (len > max ? ` — длиннее лимита (${fmtTime(max)}), сократите`
     : len > 240 ? " — длинные фрагменты чаще дают «кашу», надёжнее 1–3 мин" : "");
   drawWave();
+  fitForm("cover");
 }
 
 /* ---- волна с выделением ---- */
@@ -2204,7 +2363,7 @@ async function onCover(e) {
   e.preventDefault();
   const s = C.source;
   if (!s) { coverMsg("Сначала добавьте исходник: перетащите файл или выберите трек", "err"); return; }
-  const body = { ...C.extra, ...coverFormState() };
+  const body = dropUnavailable({ ...C.extra, ...coverFormState() }, { ...modelCaps("cover"), negative: true });
   saveCoverPrefs();
   $("#c-genBtn").disabled = true;
   try {
@@ -2275,7 +2434,7 @@ async function applyRequestToCover(req, { show = true, quiet = false } = {}) {
   } else if (req.source_track_id) {
     const t = S.trackCache[req.source_track_id];
     if (t) setCoverSource(trackSource(t), null, sel);
-    else { setCoverSource(null); if (!quiet) coverMsg("Трек-исходник удалён из архива", "err"); }
+    else { setCoverSource(null); if (!quiet) coverMsg("Трек-исходник удалён", "err"); }
   }
 }
 
@@ -2286,7 +2445,8 @@ async function applyRequestToCover(req, { show = true, quiet = false } = {}) {
 let uiSaveTimer = null, uiRestoring = true, uiLastSaved = "";
 
 function uiStateNow() {
-  return JSON.stringify({ create: createFormState(), cover: coverFormState() });
+  return JSON.stringify({ create: { ...createFormState(), steps: Number(wantedSteps("#f-steps")) || null },
+    cover: { ...coverFormState(), steps: Number(wantedSteps("#c-steps")) || null } });
 }
 function saveUiState(keepalive = false) {
   clearTimeout(uiSaveTimer);
@@ -2307,7 +2467,7 @@ async function restoreUiState() {
     const st = await api("/ui-state");
     if (st.create) applyRequestToForm(st.create, { show: false });
     if (st.cover) {
-      await loadSourcePanel();   // трек-исходник из архива должен быть в кэше
+      await loadSourcePanel();   // трек-исходник должен быть в кэше
       await applyRequestToCover(st.cover, { show: false, quiet: true });
     }
   } catch { /* нет состояния — значения по умолчанию */ }
@@ -2327,18 +2487,26 @@ const SETTING_FIELDS = {
 };
 const SETTING_CHECKS = { translate: "#s-translate", fast_lm: "#s-fastlm", preload: "#s-preload" };
 
-/* Подсказки о том, какие настройки не относятся к Flash */
-function renderFlashHints() {
-  $("#s-flashHint").hidden = $("#s-dit").value !== FLASH;
-  $("#f-flashHint").hidden = S.settings.dit_model !== FLASH;
+/* Настройки движка под выбранную (ещё не сохранённую) модель: Flash считает только на видеокарте, а LM, её бэкенд и
+   квантование нужны ей лишь для каверов; без LM не нужны её бэкенд и ускоренный декодер */
+function fitSettings() {
+  const flash = $("#s-dit").value === FLASH, noLm = $("#s-lm").value === "none";
+  $("#s-flashHint").hidden = !flash;
+  $$("#settingsForm .cover-only").forEach((el) => (el.hidden = !flash));
+  $("#s-backendField").hidden = noLm;
+  $("#s-fastlmField").hidden = noLm && !flash;
+  const cpu = $("#s-device option[value=cpu]"), bad = flash && $("#s-device").value === "cpu";
+  cpu.hidden = cpu.disabled = flash && !bad;
+  $("#s-deviceWarn").hidden = !bad;
 }
-$("#s-dit").addEventListener("change", renderFlashHints);
+for (const sel of ["#s-dit", "#s-lm", "#s-device"]) $(sel).addEventListener("change", fitSettings);
 
 async function loadSettingsView() {
   S.settings = await api("/settings");
   for (const [k, sel] of Object.entries(SETTING_FIELDS)) $(sel).value = S.settings[k];
   for (const [k, sel] of Object.entries(SETTING_CHECKS)) $(sel).checked = !!S.settings[k];
-  renderFlashHints();
+  fitSettings();
+  syncChips(); syncCoverChips();   // модель могли сменить в другой вкладке
   const info = await api("/info");
   S.hw = info.hardware; S.engine = info.engine;
   renderHardware();
@@ -2376,7 +2544,8 @@ $("#settingsForm").addEventListener("submit", async (e) => {
   try {
     S.settings = await api("/settings", { method: "PUT", body: patch });
     $("#f-duration").max = S.settings.max_duration;
-    renderFlashHints();
+    fitSettings();
+    syncChips(); syncCoverChips();
     msg.className = "form-msg ok"; msg.textContent = "Сохранено. Применится при следующей генерации.";
   } catch (err) { msg.className = "form-msg err"; msg.textContent = err.message; }
 });
@@ -2393,13 +2562,16 @@ $("#unloadBtn").addEventListener("click", async () => {
 /* ===================== старт ===================== */
 (async function init() {
   [S.presets, S.settings] = await Promise.all([api("/presets"), api("/settings")]);
-  $("#f-flashHint").hidden = S.settings.dit_model !== FLASH;
   initAdvControls();
   initCreate();
   initCover();
   initFolds();
   try { const f = await api("/folders"); S.folders = f.folders; fillFolderSelect(); } catch { /* ok */ }
   await restoreUiState();
+  for (const kind of ["create", "cover"]) {   // после обработчиков самих полей: событие всплывает сюда последним
+    for (const ev of ["input", "change", "click"]) $(`#view-${kind}`).addEventListener(ev, () => fitForm(kind));
+  }
+  fitForms();
   let view = "create";
   try { view = localStorage.getItem("view") || "create"; } catch { /* ok */ }
   showView(view);

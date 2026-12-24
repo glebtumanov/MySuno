@@ -26,6 +26,15 @@ h3 { margin: 14px 0 10px; font-size: 16px; }
 .muted { color: var(--muted); }
 .hint { color: var(--muted); font-size: 12.5px; margin: 6px 0 0; }
 .field-hint { margin: 0 0 14px; }
+.model-hint { margin: -6px 0 16px; }
+
+/* ---------- модель: у каждой свой яркий цвет ---------- */
+.m-turbo { --model: #ffb224; }
+.m-sft { --model: #36e2a0; }
+.m-base { --model: #45c8ff; }
+.m-flash { --model: #ff6bb5; }
+.m-other { --model: #e3f04b; }
+.model-tag { color: var(--model); font-weight: 700; }
 
 /* ---------- верхняя панель ---------- */
 .topbar {
@@ -75,6 +84,7 @@ main { width: 100%; padding: 20px 24px 110px; }  /* на всю ширину о�
   background: rgba(245,185,66,.12); border: 1px solid rgba(245,185,66,.45); color: var(--warn);
 }
 .tag-warn div + div { margin-top: 3px; }
+.model-warn { margin: 0 0 14px; }
 /* «Загружено из трека …»: что подставлено и какие параметры уйдут со следующей генерацией, хотя их нет в форме */
 .loaded-from {
   display: flex; align-items: flex-start; gap: 10px; margin: -4px 0 16px; padding: 8px 8px 8px 12px; border-radius: 8px;
@@ -209,7 +219,7 @@ details:not([open]) > summary::before { transform: none; }
 .btn.rate.like.on { filter: none; opacity: 1; border-color: var(--good); background: rgba(62,207,142,.15); }
 .btn.rate.dislike.on { filter: none; opacity: 1; border-color: var(--bad); background: rgba(255,107,107,.15); }
 
-/* ---------- архив ---------- */
+/* ---------- треки ---------- */
 .lib { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 20px; align-items: start; }
 .folders h3 { margin-top: 0; }
 .folders ul { list-style: none; margin: 0 0 12px; padding: 0; }
@@ -234,6 +244,15 @@ details:not([open]) > summary::before { transform: none; }
 .lib-bulk { position: absolute; left: 10px; right: 10px; top: 10px; z-index: 2; min-height: 48px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 12px; border: 1px solid var(--accent); border-radius: 10px; background: #262145; }
 .lib-bulk select { width: auto; max-width: 220px; }
 .lib-bulk .btn { padding: 6px 12px; font-size: 13.5px; }
+.model-filter { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+.model-filter button {
+  display: inline-flex; align-items: center; gap: 7px; padding: 5px 12px; border-radius: 99px; cursor: pointer;
+  background: var(--panel-2); border: 1px solid var(--line); color: var(--model, var(--text)); font: inherit; font-size: 13px; font-weight: 600;
+}
+.model-filter button:hover { border-color: var(--model, var(--accent-2)); }
+.model-filter button.on { background: var(--model, var(--accent)); border-color: var(--model, var(--accent)); color: #fff; }
+.model-filter button[class*="m-"].on { color: #14161f; }
+.model-filter .cnt { font-weight: 400; opacity: .75; }
 .tracks-head h3 { margin: 0; flex: 1; }
 .tracks-head input { max-width: 320px; }
 .tracks-head select { width: auto; }

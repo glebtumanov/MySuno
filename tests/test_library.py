@@ -161,6 +161,23 @@ class LibraryTests(Temp):
         self.add("x", "Новая/Вложенная")
         self.assertEqual([f["path"] for f in self.lib.list_folders()["folders"]], ["Новая", "Новая/Вложенная"])
 
+    def test_model_filter(self):
+        flash = {**PARAMS, "plan": {"dit": "ace-music-v1-flash"}}
+        self.add("Турбо 1", "Рок")
+        self.add("Турбо 2")
+        self.lib.update_track(self.add("Флеш", "Рок", params=flash)["id"], rating=-1)
+        make_audio(self.root / "Свой.flac", seed=99)
+        self.lib.sync()
+        self.assertEqual(self.lib.list_folders()["models"], [{"id": "acestep-v15-turbo", "count": 2}, {"id": "", "count": 1},
+                                                             {"id": "ace-music-v1-flash", "count": 1}])
+        self.assertEqual([m["id"] for m in self.lib.list_folders("visible")["models"]], ["acestep-v15-turbo", ""])
+        self.assertEqual(self.titles(model="acestep-v15-turbo"), ["Турбо 1", "Турбо 2"])
+        self.assertEqual(self.titles("Рок", model="ace-music-v1-flash"), ["Флеш"])
+        self.assertEqual(self.titles(model=""), ["Свой"])
+        self.assertEqual(self.titles(model="' OR 1=1 --"), [])
+        counts = self.lib.list_folders(model="acestep-v15-turbo")
+        self.assertEqual((counts["total"], counts["unfiled"], counts["folders"][0]["count"]), (2, 1, 1))
+
     def test_everything_survives_index_loss(self):
         t = self.add("Песня", "Рок")
         self.lib.update_track(t["id"], rating=1)

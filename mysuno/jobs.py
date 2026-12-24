@@ -195,7 +195,7 @@ class JobManager:
         try:
             return self.library.track_path(req.get("source_track_id") or "")
         except KeyError as exc:
-            raise sources.SourceError("Трек-исходник удалён из архива") from exc
+            raise sources.SourceError("Трек-исходник удалён") from exc
 
     def _generate_and_store(self, job: Job, req: dict[str, Any], settings: dict[str, Any], progress,
                             tmp: Path) -> None:
@@ -204,7 +204,7 @@ class JobManager:
             progress(0.99, "Сохранение в библиотеку…")
             self._store_sample(req, result)
             return
-        progress(0.99, "Сохранение в архив…")
+        progress(0.99, "Сохранение трека…")
 
         title = (req.get("title") or "").strip() or _auto_title(req)
         n = len(result["tracks"])

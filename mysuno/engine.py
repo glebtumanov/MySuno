@@ -866,6 +866,8 @@ class AceEngine:
                 lyrics, lm_sample = _write_lyrics(self.llm, caption, language, temperature)
 
             steps = req.get("steps") or (TURBO_STEPS if turbo else EDIT_STEPS if edit_mode else QUALITY_STEPS)
+            if turbo:   # больше 8 turbo не делает: ACE молча обрезает, а в метаданные должно попасть настоящее число
+                steps = min(int(steps), TURBO_STEPS)
             seed = req.get("seed")
             use_random = seed is None or int(seed) < 0
             user_random = use_random

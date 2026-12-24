@@ -289,7 +289,7 @@ def delete_source(source_id: str):
 def cover(body: CoverRequest):
     settings = config.load_settings()
     if bool(body.source_id) == bool(body.source_track_id):
-        raise HTTPException(400, "Загрузите файл или выберите трек из архива")
+        raise HTTPException(400, "Загрузите файл или выберите готовый трек")
     try:
         if body.source_id:
             total = sources.get_source(body.source_id)["duration"]
@@ -429,8 +429,8 @@ def _checked(action):
 
 
 @app.get("/api/folders")
-def list_folders(rating: str = "all"):
-    return _checked(lambda: library.list_folders(rating))
+def list_folders(rating: str = "all", model: str = ALL):
+    return _checked(lambda: library.list_folders(rating, model))
 
 
 @app.post("/api/folders")
@@ -462,9 +462,9 @@ def reveal_folder(body: RevealBody):
 
 # ------------------------------------------------------------------ треки
 @app.get("/api/tracks")
-def list_tracks(folder: str = ALL, q: str = "", rating: str = "all"):
-    """folder: «*» — все треки, пусто — без папки, иначе путь папки."""
-    return {"tracks": _checked(lambda: library.list_tracks(folder, q, rating))}
+def list_tracks(folder: str = ALL, q: str = "", rating: str = "all", model: str = ALL):
+    """folder: «*» — все треки, пусто — без папки, иначе путь папки. model: «*» — любая, пусто — неизвестна."""
+    return {"tracks": _checked(lambda: library.list_tracks(folder, q, rating, model))}
 
 
 @app.patch("/api/tracks/{track_id}")

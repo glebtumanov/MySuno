@@ -13,7 +13,7 @@
     <button class="tab active" data-view="create">Создать</button>
     <button class="tab" data-view="cover">Каверы</button>
     <button class="tab" data-view="samples">Библиотека</button>
-    <button class="tab" data-view="library">Архив</button>
+    <button class="tab" data-view="library">Треки</button>
     <button class="tab" data-view="settings">Настройки</button>
   </nav>
   <div class="engine-badge" id="engineBadge" title="Состояние моделей">…</div>
@@ -31,7 +31,7 @@
         </div>
         <textarea id="f-lyrics" maxlength="4096" spellcheck="false" title="Текст для вокала. Разделы помечайте тегами [verse], [chorus], [bridge] — «Подготовить текст» расставит их сам"
           placeholder="[verse]&#10;Дождь стучит по крыше…&#10;&#10;[chorus]&#10;…"></textarea>
-        <label class="check" title="Если поле текста пустое, языковая модель сочинит текст сама. Свой текст обычно получается лучше">
+        <label class="check" data-cap="autolyrics" title="Если поле текста пустое, языковая модель сочинит текст сама. Свой текст обычно получается лучше">
           <input type="checkbox" id="f-autolyrics" checked>
           Если текста нет — придумать автоматически (LM)
         </label>
@@ -45,6 +45,7 @@
 
       <form class="card" id="genForm" autocomplete="off">
         <h2>Новая композиция</h2>
+        <p class="hint model-hint" id="f-modelHint"></p>
 
         <div class="loaded-from" id="f-loaded" hidden>
           <div class="lf-text"></div>
@@ -53,7 +54,7 @@
 
         <label class="field">
           <span>Название <em>(необязательно)</em></span>
-          <input type="text" id="f-title" maxlength="120" title="Название трека в архиве. Пусто — название составится из жанров" placeholder="Осенний дождь">
+          <input type="text" id="f-title" maxlength="120" title="Название трека. Пусто — название составится из жанров" placeholder="Осенний дождь">
         </label>
 
         <div class="field">
@@ -94,15 +95,12 @@
           <input type="range" id="f-duration" title="Длина трека" min="10" max="300" step="5" value="60">
         </div>
 
-        <div class="field">
+        <div class="field" data-cap="temperature">
           <span>Температура (креативность LM): <b id="tempLabel">0.85</b></span>
           <input type="range" id="f-temp" title="Температура языковой модели: ниже — предсказуемее и ровнее, выше — неожиданнее, но чаще сбои" min="0" max="2" step="0.05" value="0.85">
-          <p class="hint">Выше — разнообразнее и рискованнее. Действует при включённом LM-планировщике.</p>
+          <p class="hint" id="f-tempHint"></p>
         </div>
 
-        <p class="hint field-hint" id="f-flashHint" hidden>Модель V1 Flash от <a href="https://acemusic.ai" target="_blank" rel="noopener">ACE Music</a>:
-          на музыку влияют длительность, BPM, тональность, seed и число шагов. Температура (кроме автотекста), guidance, сэмплер
-          и исключение жанров не действуют.</p>
         <details class="field adv">
           <summary>Расширенные параметры</summary>
           <div class="adv-grid">
@@ -111,14 +109,14 @@
               <input type="range" id="f-batch" min="1" max="16" step="1" value="1" list="batch-ticks">
               <datalist id="batch-ticks"><option value="1"></option><option value="4"></option><option value="8"></option><option value="12"></option><option value="16"></option></datalist>
             </div>
-            <div class="adv-item" title="Число шагов диффузии. Авто: turbo — 8, sft/base — 50 (перекраска в каверах — 60). Turbo обучен на 8 шагов, больше ему обычно не помогает">
+            <div class="adv-item" title="Число шагов диффузии. Предел и значение «авто» — свои у каждой модели">
               <div class="adv-head">Шаги: <b data-val="f-steps"></b>
-                <label class="auto" title="Число шагов по модели: turbo — 8, sft/base — 50, Flash — 16"><input type="checkbox" id="f-steps-auto" checked> авто</label></div>
-              <input type="range" id="f-steps" min="1" max="200" step="1" value="8" list="steps-ticks">
-              <datalist id="steps-ticks"><option value="1"></option><option value="50"></option><option value="100"></option><option value="150"></option><option value="200"></option></datalist>
+                <label class="auto" title="Сколько шагов рекомендовано для модели"><input type="checkbox" id="f-steps-auto" checked> <span id="f-stepsAuto">авто</span></label></div>
+              <input type="range" id="f-steps" min="1" max="200" step="1" value="8" list="f-stepsTicks">
+              <datalist id="f-stepsTicks"></datalist>
             </div>
-            <div class="adv-item" title="Насколько строго диффузия следует описанию (CFG). Действует только на моделях sft/base — turbo его игнорирует. Выше — точнее по описанию, но звук может стать жёстче">
-              <div class="adv-head">Guidance <em>(sft/base)</em>: <b data-val="f-guidance"></b></div>
+            <div class="adv-item" data-cap="guidance" title="Насколько строго диффузия следует описанию (CFG). Выше — точнее по описанию, но звук может стать жёстче">
+              <div class="adv-head">Guidance: <b data-val="f-guidance"></b></div>
               <input type="range" id="f-guidance" min="1" max="15" step="0.5" value="7">
             </div>
             <div class="adv-item" title="Темп в ударах в минуту">
@@ -134,7 +132,7 @@
                 <button type="button" class="btn icon dice" data-dice="#f-seed" title="Подставить случайный seed — его видно, и трек можно будет повторить"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><g fill="currentColor"><circle cx="8.5" cy="8.5" r="1.6"/><circle cx="15.5" cy="8.5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="8.5" cy="15.5" r="1.6"/><circle cx="15.5" cy="15.5" r="1.6"/></g></svg></button>
               </div>
             </div>
-            <label title="Как диффузия проходит шаги. Euler — стандартный. Heun — точнее на каждом шаге, но вдвое дольше. SDE — на каждом шаге добавляет свежий шум: разнообразнее, но может быть грязнее">Сэмплер
+            <label data-cap="sampler" title="Как диффузия проходит шаги. Euler — стандартный. Heun — точнее на каждом шаге, но вдвое дольше. SDE — на каждом шаге добавляет свежий шум: разнообразнее, но может быть грязнее">Сэмплер
               <select id="f-sampler">
                 <option value="">Euler (по умолчанию)</option>
                 <option value="heun">Heun — точнее, ×2 по времени</option>
@@ -148,15 +146,16 @@
                 <button type="button" data-v="" class="on" title="Формат из настроек движка">По умолчанию</button><button type="button" data-v="flac" title="Без потерь, файл крупнее MP3 в 4–6 раз">FLAC</button><button type="button" data-v="mp3" title="Компактный, со сжатием с потерями">MP3</button><button type="button" data-v="wav" title="Без сжатия, самый большой файл">WAV</button>
               </div>
             </div>
-            <label title="Папка архива, куда попадёт готовый трек">Сохранить в папку
+            <label title="Папка на вкладке «Треки», куда попадёт готовый трек">Сохранить в папку
               <select id="f-folder"><option value="">Без папки</option></select>
             </label>
-            <label class="check inline" title="Перед диффузией языковая модель уточняет описание, подбирает темп, тональность и структуру и задаёт «план» звучания. Без неё быстрее, но обычно заметно хуже">
+            <label class="check inline" data-cap="thinking" title="Перед диффузией языковая модель уточняет описание, подбирает темп, тональность и структуру и задаёт «план» звучания. Без неё быстрее, но обычно заметно хуже">
               <input type="checkbox" id="f-thinking" checked> LM-планирование
             </label>
           </div>
         </details>
 
+        <div class="tag-warn model-warn" id="f-modelWarn" hidden></div>
         <div class="form-actions">
           <button type="submit" class="btn primary big" id="genBtn" title="Поставить композицию в очередь генерации">Сгенерировать</button>
           <label class="gen-count" title="Сколько разных композиций создать: каждая — отдельная задача со своим seed">
@@ -196,7 +195,7 @@
           placeholder="[verse]&#10;Новый текст на мелодию оригинала…&#10;&#10;[chorus]&#10;…&#10;&#10;Оставьте поле пустым — получится инструментальная версия."></textarea>
         <div class="lyrics-tools">
           <button type="button" class="btn" id="c-lyricsFix" title="Русские теги секций → английские, пустые строки, автоматическая разметка">Подготовить текст</button>
-          <button type="button" class="btn" id="c-lyricsOrig" hidden title="Подставить текст трека-исходника из архива">Текст оригинала</button>
+          <button type="button" class="btn" id="c-lyricsOrig" hidden title="Подставить текст трека-исходника">Текст оригинала</button>
           <span class="hint" id="c-lyricsWarn"></span>
         </div>
         <p class="hint">Мелодия, ритм и структура берутся из исходника, поэтому текст лучше раскладывать по тем же
@@ -205,6 +204,7 @@
 
       <form class="card" id="coverForm" autocomplete="off">
         <h2>Новый кавер</h2>
+        <p class="hint model-hint" id="c-modelHint"></p>
 
         <div class="loaded-from" id="c-loaded" hidden>
           <div class="lf-text"></div>
@@ -230,7 +230,7 @@
             <div class="sp-head">
               <div class="segmented sp-tabs" id="c-spTabs">
                 <button type="button" data-tab="uploads">Мои файлы <em id="c-spCount"></em></button>
-                <button type="button" data-tab="library">Из архива</button>
+                <button type="button" data-tab="library">Из треков</button>
               </div>
               <input type="search" id="c-spSearch" placeholder="Поиск">
             </div>
@@ -268,7 +268,7 @@
 
         <label class="field">
           <span>Название <em>(необязательно)</em></span>
-          <input type="text" id="c-title" maxlength="120" title="Название кавера в архиве. Пусто — «Кавер – » + название исходника" placeholder="Кавер – …">
+          <input type="text" id="c-title" maxlength="120" title="Название кавера. Пусто — «Кавер – » + название исходника" placeholder="Кавер – …">
         </label>
 
         <div class="field">
@@ -298,7 +298,7 @@
           <div class="segmented" id="c-modeSeg">
             <button type="button" data-mode="auto" title="Часть вариантов «По нотам», часть «Перекраской» — лучший выбирается по оценке">Авто <em>рекомендуется</em></button>
             <button type="button" data-mode="cover" title="Модель получает ноты и ритм исходника и играет их в новом стиле. Уверенно меняет стиль у треков, созданных этой моделью; на сложных живых записях может получиться каша">По нотам</button>
-            <button type="button" data-mode="edit" title="Исходник плавно «перекрашивается» из своего описания в целевое. Чистый звук и узнаваемая гармония на живых записях, но стиль меняется слабее. Нужна LM">Перекраска</button>
+            <button type="button" data-mode="edit" data-cap="edit" title="Исходник плавно «перекрашивается» из своего описания в целевое. Чистый звук и узнаваемая гармония на живых записях, но стиль меняется слабее. Нужна LM">Перекраска</button>
           </div>
           <p class="hint" id="c-modeHint"></p>
         </div>
@@ -336,13 +336,14 @@
               <div class="adv-head">Вариантов: <b data-val="c-batch"></b></div>
               <input type="range" id="c-batch" min="1" max="16" step="1" value="1" list="batch-ticks">
             </div>
-            <div class="adv-item" title="Число шагов диффузии. Авто: turbo — 8, sft/base — 50, перекраска — 60. Turbo обучен на 8 шагов, больше ему обычно не помогает">
+            <div class="adv-item" title="Число шагов диффузии. Предел и значение «авто» — свои у каждой модели">
               <div class="adv-head">Шаги: <b data-val="c-steps"></b>
-                <label class="auto" title="Число шагов по модели и способу"><input type="checkbox" id="c-steps-auto" checked> авто</label></div>
-              <input type="range" id="c-steps" min="1" max="200" step="1" value="8" list="steps-ticks">
+                <label class="auto" title="Сколько шагов рекомендовано для модели и способа"><input type="checkbox" id="c-steps-auto" checked> <span id="c-stepsAuto">авто</span></label></div>
+              <input type="range" id="c-steps" min="1" max="200" step="1" value="8" list="c-stepsTicks">
+              <datalist id="c-stepsTicks"></datalist>
             </div>
-            <div class="adv-item" title="Насколько строго диффузия следует описанию (CFG). Действует только на моделях sft/base — turbo его игнорирует">
-              <div class="adv-head">Guidance <em>(sft/base)</em>: <b data-val="c-guidance"></b></div>
+            <div class="adv-item" data-cap="guidance" title="Насколько строго диффузия следует описанию (CFG)">
+              <div class="adv-head">Guidance: <b data-val="c-guidance"></b></div>
               <input type="range" id="c-guidance" min="1" max="15" step="0.5" value="7">
             </div>
             <div class="adv-item" title="Число, от которого зависит случайность генерации. Тот же seed + те же параметры дают тот же результат">
@@ -360,19 +361,20 @@
                 <button type="button" data-v="" class="on" title="Формат из настроек движка">По умолчанию</button><button type="button" data-v="flac" title="Без потерь, файл крупнее MP3 в 4–6 раз">FLAC</button><button type="button" data-v="mp3" title="Компактный, со сжатием с потерями">MP3</button><button type="button" data-v="wav" title="Без сжатия, самый большой файл">WAV</button>
               </div>
             </div>
-            <label title="Как диффузия проходит шаги. Euler — стандартный. Heun — точнее на каждом шаге, но вдвое дольше (в «Перекраске» не действует). SDE — на каждом шаге добавляет свежий шум: разнообразнее, но может быть грязнее">Сэмплер
+            <label data-cap="sampler" title="Как диффузия проходит шаги. Euler — стандартный. Heun — точнее на каждом шаге, но вдвое дольше (в «Перекраске» не действует). SDE — на каждом шаге добавляет свежий шум: разнообразнее, но может быть грязнее">Сэмплер
               <select id="c-sampler">
                 <option value="">Euler (по умолчанию)</option>
                 <option value="heun">Heun — точнее, ×2 по времени</option>
                 <option value="sde">SDE — стохастический</option>
               </select>
             </label>
-            <label title="Папка архива, куда попадёт готовый кавер">Сохранить в папку
+            <label title="Папка на вкладке «Треки», куда попадёт готовый кавер">Сохранить в папку
               <select id="c-folder"><option value="">Без папки</option></select>
             </label>
           </div>
         </details>
 
+        <div class="tag-warn model-warn" id="c-modelWarn" hidden></div>
         <div class="form-actions">
           <button type="submit" class="btn primary big" id="c-genBtn" title="Поставить кавер в очередь генерации">Создать кавер</button>
           <span class="form-msg" id="c-formMsg"></span>
@@ -430,7 +432,7 @@
     </div>
   </section>
 
-  <!-- ===================== АРХИВ ===================== -->
+  <!-- ===================== ТРЕКИ ===================== -->
   <section class="view" id="view-library">
     <div class="lib">
       <aside class="card folders">
@@ -461,6 +463,7 @@
           </select>
           <input type="search" id="libSearch" placeholder="Название, описание, жанр, модель">
         </div>
+        <div class="model-filter" id="libModel" role="group" aria-label="Фильтр по модели" hidden></div>
         <div class="lib-bulk" id="libBulk" hidden>
           <span id="libBulkCount"></span>
           <select id="libBulkMove" title="Переместить выбранные треки"></select>
@@ -496,6 +499,7 @@
             <option value="cuda">GPU (CUDA)</option>
             <option value="cpu">CPU</option>
           </select></label>
+        <div class="tag-warn" id="s-deviceWarn" hidden>⚠ ACE Music V1 Flash работает только на видеокарте: выберите «Авто» или GPU</div>
         <label class="field" title="Модель, которая создаёт звук. turbo — в разы быстрее; sft/base — медленнее, зато работают Guidance и больше шагов; Flash — новая модель со своим планировщиком"><span>Диффузионная модель (DiT)</span>
           <select id="s-dit">
             <option value="acestep-v15-turbo">turbo — быстрая (8 шагов)</option>
@@ -503,17 +507,17 @@
             <option value="acestep-v15-base">base — гибкая (50 шагов)</option>
             <option value="ace-music-v1-flash">ACE Music V1 Flash — новая (16 шагов)</option>
           </select></label>
-        <p class="hint field-hint" id="s-flashHint" hidden>Работает только на видеокарте. Песню планирует сама: языковая модель, бэкенд LM и квантование
-          ниже к ней не относятся. Каверы и автотексты по-прежнему делает ACE-Step. Модель
+        <p class="hint field-hint" id="s-flashHint" hidden>Работает только на видеокарте. Песню планирует сама, а каверы
+          и автотексты по-прежнему делает ACE-Step. Модель
           <a href="https://acemusic.ai" target="_blank" rel="noopener">ACE Music</a>, лицензия — ACE Music v1 Flash Community License.</p>
-        <label class="field" title="Модель, которая планирует трек и пишет текст. 1.7B умнее, 0.6B легче по памяти. Без LM нет автотекста и перекраски в каверах"><span>Языковая модель (LM-планировщик)</span>
+        <label class="field" title="Модель, которая планирует трек и пишет текст. 1.7B умнее, 0.6B легче по памяти. Без LM нет автотекста и перекраски в каверах"><span>Языковая модель (LM-планировщик) <em class="cover-only" hidden>— только для каверов</em></span>
           <select id="s-lm">
             <option value="auto">Авто (по VRAM)</option>
             <option value="none">Выкл. (быстрее, без авто-текста)</option>
             <option value="acestep-5Hz-lm-0.6B">0.6B</option>
             <option value="acestep-5Hz-lm-1.7B">1.7B</option>
           </select></label>
-        <label class="field" title="Движок для языковой модели. Авто выбирает доступный"><span>Бэкенд LM</span>
+        <label class="field" id="s-backendField" title="Движок для языковой модели. Авто выбирает доступный"><span>Бэкенд LM <em class="cover-only" hidden>— только для каверов</em></span>
           <select id="s-backend">
             <option value="auto">Авто</option><option value="vllm">vllm</option><option value="pt">PyTorch</option>
           </select></label>
@@ -521,7 +525,7 @@
           <select id="s-offload">
             <option value="auto">Авто</option><option value="on">Вкл. (экономит VRAM)</option><option value="off">Выкл. (быстрее)</option>
           </select></label>
-        <label class="field" title="INT8 — веса DiT в 8 бит: экономит видеопамять ценой небольшой потери точности"><span>Квантование</span>
+        <label class="field" title="INT8 — веса DiT в 8 бит: экономит видеопамять ценой небольшой потери точности"><span>Квантование <em class="cover-only" hidden>— только для каверов</em></span>
           <select id="s-quant">
             <option value="auto">Авто</option><option value="int8">INT8 (экономит VRAM)</option><option value="off">Выкл.</option>
           </select></label>
@@ -532,7 +536,7 @@
         <label class="field" title="Верхняя граница ползунка «Длительность»"><span>Максимальная длительность, с</span>
           <input type="number" id="s-maxdur" min="10" max="600" step="10"></label>
         <label class="check" title="Модели лучше понимают английские описания. Перевод выполняется локально на процессоре"><input type="checkbox" id="s-translate"> Переводить русское описание на английский (на CPU)</label>
-        <label class="check" title="Собственный декодер LM на CUDA Graphs: примерно вдвое быстрее планирование"><input type="checkbox" id="s-fastlm"> Ускоренный LM-декодер (CUDA Graphs, ~2× быстрее; только GPU)</label>
+        <label class="check" id="s-fastlmField" title="Собственный декодер LM на CUDA Graphs: примерно вдвое быстрее планирование"><input type="checkbox" id="s-fastlm"> Ускоренный LM-декодер (CUDA Graphs, ~2× быстрее; только GPU)</label>
         <label class="check" title="Модели загружаются сразу при старте сервера, и первая генерация не ждёт загрузки"><input type="checkbox" id="s-preload"> Загружать и прогревать модели при запуске сервера</label>
         <div class="form-actions">
           <button type="submit" class="btn primary">Сохранить</button>

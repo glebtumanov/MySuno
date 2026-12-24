@@ -26,6 +26,7 @@ from . import config, files, metadata, tags
 ALL = "*"           # «Все треки»: такого имени папки в Windows быть не может
 ROOT = ""           # треки без папки лежат в корне
 _VERSION = 1
+_MODEL = "IFNULL(CAST(json_extract(meta, '$.model') AS TEXT), '')"   # пусто — модель неизвестна
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tracks (
     id         TEXT PRIMARY KEY,
@@ -83,15 +84,22 @@ class Library:
             self._conn.close()
 
     # ---- папки ---------------------------------------------------------
-    def list_folders(self, rating: str = "all") -> dict[str, Any]:
-        """Дерево папок со счётчиками (с учётом фильтра оценки). count — треки в самой папке, без вложенных."""
+    def list_folders(self, rating: str = "all", model: str = ALL) -> dict[str, Any]:
+        """Дерево папок со счётчиками (с учётом фильтров оценки и модели). count — треки в самой папке, без вложенных.
+
+        models — какие модели есть среди треков (с учётом оценки, но не папки): из них состоит фильтр по модели.
+        """
         cond = _rating_cond(rating)
         with self._lock:
-            counts = dict(self._conn.execute(f"SELECT folder, COUNT(*) FROM tracks WHERE {cond} GROUP BY folder").fetchall())
+            models = [{"id": m, "count": n} for m, n in self._conn.execute(
+                f"SELECT {_MODEL} AS m, COUNT(*) AS n FROM tracks WHERE {cond} GROUP BY m ORDER BY n DESC, m")]
+            by_model, args = ("", []) if model == ALL else (f" AND {_MODEL} = ?", [model])
+            counts = dict(self._conn.execute(
+                f"SELECT folder, COUNT(*) FROM tracks WHERE {cond}{by_model} GROUP BY folder", args).fetchall())
             folders = [{"path": p, "name": p.rsplit("/", 1)[-1], "parent": _parent(p), "depth": p.count("/"),
                         "count": counts.get(p, 0)} for p in self._folders]
             return {"folders": folders, "total": sum(counts.values()), "unfiled": counts.get(ROOT, 0),
-                    "root": str(self.root), "revision": self.revision}
+                    "models": models, "root": str(self.root), "revision": self.revision}
 
     def create_folder(self, name: str, parent: str = ROOT) -> dict[str, Any]:
         name = files.clean_name(name)
@@ -193,8 +201,10 @@ class Library:
             raise KeyError("Файл трека удалён с диска")
         return path
 
-    def list_tracks(self, folder: str = ALL, search: str = "", rating: str = "all") -> list[dict[str, Any]]:
-        """folder: ALL — все, ROOT — без папки, иначе путь папки. Поиск внутри папки захватывает и вложенные."""
+    def list_tracks(self, folder: str = ALL, search: str = "", rating: str = "all",
+                    model: str = ALL) -> list[dict[str, Any]]:
+        """folder: ALL — все, ROOT — без папки, иначе путь папки. Поиск внутри папки захватывает и вложенные.
+        model: ALL — любая, пусто — модель неизвестна (свои файлы), иначе имя модели."""
         sql, args = f"SELECT * FROM tracks WHERE {_rating_cond(rating)}", []
         words = search.casefold().split()
         if folder != ALL:
@@ -204,6 +214,9 @@ class Library:
             else:
                 sql += " AND folder = ?"
                 args.append(folder)
+        if model != ALL:
+            sql += f" AND {_MODEL} = ?"
+            args.append(model)
         for word in words:
             sql += " AND instr(search, ?) > 0"
             args.append(word)
