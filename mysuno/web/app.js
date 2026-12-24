@@ -871,8 +871,11 @@ async function refreshTrackCache() {
   S.trackCache = Object.fromEntries(tracks.map((t) => [t.id, t]));
 }
 
+const FLASH = "ace-music-v1-flash";
+
 // "acestep-v15-xl-turbo" → "ACE-Step 1.5 / XL Turbo"
 function ditLabel(name) {
+  if (name === FLASH) return "ACE Music V1 Flash";
   const m = /^acestep-v(\d)(\d+)-?(.*)$/.exec(name || "");
   if (!m) return name;
   const words = { turbo: "Turbo", sft: "SFT", base: "Base", xl: "XL" };
@@ -887,7 +890,7 @@ function renderEngineBadge() {
   const labels = { unloaded: "Модели не загружены", loading: "Загрузка моделей…", ready: "Модели готовы", error: "Ошибка моделей" };
   let txt = labels[e.state] || e.state;
   if (e.fatal) txt = "Сбой видеокарты — перезапустите run.bat";
-  if (e.state === "ready" && e.plan) txt += ` · ${ditLabel(e.plan.dit)} · ${e.plan.device.toUpperCase()}${e.plan.lm ? " · LM " + e.plan.lm.replace("acestep-5Hz-lm-", "") : " · без LM"}`;
+  if (e.state === "ready" && e.plan) txt += ` · ${ditLabel(e.plan.dit)} · ${e.plan.device.toUpperCase()}${e.plan.dit === FLASH ? "" : e.plan.lm ? " · LM " + e.plan.lm.replace("acestep-5Hz-lm-", "") : " · без LM"}`;
   b.textContent = txt;
   b.title = e.error || "";
 }
@@ -1124,7 +1127,8 @@ function timingText(p) {
 function genText(p) {
   const a = p.generation && p.generation.ace;
   if (!a) return "";
-  const parts = [`шагов ${a.inference_steps}`, `guidance ${a.guidance_scale}`, `shift ${a.shift}`];
+  const parts = [`шагов ${a.inference_steps}`];
+  if (a.guidance_scale !== undefined) parts.push(`guidance ${a.guidance_scale}`, `shift ${a.shift}`);   // у Flash их нет
   if (a.thinking) parts.push(`CFG LM ${a.lm_cfg_scale}`, `температура LM ${a.lm_temperature}`);
   const bpm = posNum(a.bpm) || posNum(a.cot_bpm), key = realKey(a.keyscale) || realKey(a.cot_keyscale);
   if (bpm) parts.push(`BPM ${bpm}`);
@@ -1132,7 +1136,7 @@ function genText(p) {
   if (a.flow_edit_morph) parts.push(`окно перекраски ${a.flow_edit_n_min}–${a.flow_edit_n_max}`);
   else if (a.task_type === "cover") parts.push(`cover strength ${a.audio_cover_strength}`, `шум исходника ${a.cover_noise_strength}`);
   const plan = p.plan || {};
-  if (plan.dit) parts.push(`${ditLabel(plan.dit)}${plan.lm ? ` + LM ${plan.lm.replace("acestep-5Hz-lm-", "")}` : ""}`);
+  if (plan.dit) parts.push(`${ditLabel(plan.dit)}${plan.lm && plan.dit !== FLASH ? ` + LM ${plan.lm.replace("acestep-5Hz-lm-", "")}` : ""}`);
   return `<div>Параметры: ${esc(parts.join(" · "))}</div>`;
 }
 
@@ -2122,10 +2126,18 @@ const SETTING_FIELDS = {
 };
 const SETTING_CHECKS = { translate: "#s-translate", fast_lm: "#s-fastlm", preload: "#s-preload" };
 
+/* Подсказки о том, какие настройки не относятся к Flash */
+function renderFlashHints() {
+  $("#s-flashHint").hidden = $("#s-dit").value !== FLASH;
+  $("#f-flashHint").hidden = S.settings.dit_model !== FLASH;
+}
+$("#s-dit").addEventListener("change", renderFlashHints);
+
 async function loadSettingsView() {
   S.settings = await api("/settings");
   for (const [k, sel] of Object.entries(SETTING_FIELDS)) $(sel).value = S.settings[k];
   for (const [k, sel] of Object.entries(SETTING_CHECKS)) $(sel).checked = !!S.settings[k];
+  renderFlashHints();
   const info = await api("/info");
   S.hw = info.hardware; S.engine = info.engine;
   renderHardware();
@@ -2163,6 +2175,7 @@ $("#settingsForm").addEventListener("submit", async (e) => {
   try {
     S.settings = await api("/settings", { method: "PUT", body: patch });
     $("#f-duration").max = S.settings.max_duration;
+    renderFlashHints();
     msg.className = "form-msg ok"; msg.textContent = "Сохранено. Применится при следующей генерации.";
   } catch (err) { msg.className = "form-msg err"; msg.textContent = err.message; }
 });
@@ -2179,6 +2192,7 @@ $("#unloadBtn").addEventListener("click", async () => {
 /* ===================== старт ===================== */
 (async function init() {
   [S.presets, S.settings] = await Promise.all([api("/presets"), api("/settings")]);
+  $("#f-flashHint").hidden = S.settings.dit_model !== FLASH;
   initAdvControls();
   initCreate();
   initCover();

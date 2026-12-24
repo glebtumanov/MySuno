@@ -1,0 +1,11 @@
+# Прямые зависимости окружения ACE Music V1 Flash (vendor/ACE-Music-V1-Flash/.venv). Точные версии — в flash.lock
+torch==2.14.1+cu130
+transformers>=5.20
+numpy>=2.3
+scipy>=1.18
+pyyaml>=6.0
+soundfile>=0.13
+tinytag>=2.3
+loguru>=0.7
+safetensors>=0.8
+py3langid>=0.3,<0.4

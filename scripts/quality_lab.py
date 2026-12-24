@@ -91,6 +91,7 @@ TURBO = dict(dit_model="acestep-v15-turbo", lm_model="acestep-5Hz-lm-1.7B", fast
 SFT = dict(dit_model="acestep-v15-sft", lm_model="acestep-5Hz-lm-1.7B", fast_lm=True)
 XLT = dict(TURBO, dit_model="acestep-v15-xl-turbo", offload="on", fast_lm=False)
 XLS = dict(SFT, dit_model="acestep-v15-xl-sft", offload="on", fast_lm=False)
+FLASH = dict(dit_model="ace-music-v1-flash", fast_lm=True)
 Q = dict(steps=50, guidance=7.0, shift=3.0)
 C = dict(cot_caption=True)      # LM переписывает caption (по результатам эксперимента 1–2: +0.5 на «грязных» наборах)
 
@@ -100,6 +101,7 @@ EXPS = {
     "turbo_fast": (TURBO, {}),
     "turbo_stock": (dict(TURBO, fast_lm=False), {}),
     "turbo_cotcap": (TURBO, dict(C)),
+    "flash": (FLASH, {}),       # ACE Music V1 Flash (setup.ps1 -Flash)
     # --- DiT (все с cot_caption)
     "turbo_nolm": (dict(TURBO, lm_model="none"), dict(thinking=False)),
     "sft_c": (SFT, dict(Q, **C)),

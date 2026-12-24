@@ -67,8 +67,11 @@ class FastDecoderTests(unittest.TestCase):
 
         agree = sum(int((a.argmax(-1) == b.argmax(-1)).all()) for a, b in zip(ref, got))
         self.assertGreaterEqual(agree, len(ref) - 2, "top-1 должен совпадать почти везде")
-        for a, b in zip(ref, got):
-            self.assertLess((a - b).abs().mean().item(), 0.6, "средняя ошибка логитов в пределах шума bf16")
+        # Эталон HF сам считает в bf16 и на отдельном шаге уходит от fp32 до 0.65 (быстрый декодер — до 0.33–0.47),
+        # поэтому строго проверяем среднее по шагам, а одиночный шаг — с запасом на выброс эталона.
+        errors = [(a - b).abs().mean().item() for a, b in zip(ref, got)]
+        self.assertLess(sum(errors) / len(errors), 0.35, "средняя ошибка логитов в пределах шума bf16")
+        self.assertLess(max(errors), 1.0, "ни один шаг не разошёлся с эталоном")
 
     def test_codes_mode_masks_everything_outside_range(self):
         from mysuno.fastlm import FastQwen3

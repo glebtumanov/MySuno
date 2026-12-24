@@ -100,6 +100,9 @@
           <p class="hint">Выше — разнообразнее и рискованнее. Действует при включённом LM-планировщике.</p>
         </div>
 
+        <p class="hint field-hint" id="f-flashHint" hidden>Модель V1 Flash от <a href="https://acemusic.ai" target="_blank" rel="noopener">ACE Music</a>:
+          на музыку влияют длительность, BPM, тональность, seed и число шагов. Температура (кроме автотекста), guidance, сэмплер
+          и исключение жанров не действуют.</p>
         <details class="field adv">
           <summary>Расширенные параметры</summary>
           <div class="adv-grid">
@@ -110,7 +113,7 @@
             </div>
             <div class="adv-item" title="Число шагов диффузии. Авто: turbo — 8, sft/base — 50 (перекраска в каверах — 60). Turbo обучен на 8 шагов, больше ему обычно не помогает">
               <div class="adv-head">Шаги: <b data-val="f-steps"></b>
-                <label class="auto" title="Число шагов по модели: turbo — 8, sft/base — 50"><input type="checkbox" id="f-steps-auto" checked> авто</label></div>
+                <label class="auto" title="Число шагов по модели: turbo — 8, sft/base — 50, Flash — 16"><input type="checkbox" id="f-steps-auto" checked> авто</label></div>
               <input type="range" id="f-steps" min="1" max="200" step="1" value="8" list="steps-ticks">
               <datalist id="steps-ticks"><option value="1"></option><option value="50"></option><option value="100"></option><option value="150"></option><option value="200"></option></datalist>
             </div>
@@ -475,12 +478,16 @@
             <option value="cuda">GPU (CUDA)</option>
             <option value="cpu">CPU</option>
           </select></label>
-        <label class="field" title="Модель, которая создаёт звук. turbo — в разы быстрее; sft/base — медленнее, зато работают Guidance и больше шагов"><span>Диффузионная модель (DiT)</span>
+        <label class="field" title="Модель, которая создаёт звук. turbo — в разы быстрее; sft/base — медленнее, зато работают Guidance и больше шагов; Flash — новая модель со своим планировщиком"><span>Диффузионная модель (DiT)</span>
           <select id="s-dit">
             <option value="acestep-v15-turbo">turbo — быстрая (8 шагов)</option>
             <option value="acestep-v15-sft">sft — качественнее (32+ шагов)</option>
             <option value="acestep-v15-base">base — гибкая (50 шагов)</option>
+            <option value="ace-music-v1-flash">ACE Music V1 Flash — новая (16 шагов)</option>
           </select></label>
+        <p class="hint field-hint" id="s-flashHint" hidden>Работает только на видеокарте. Песню планирует сама: языковая модель, бэкенд LM и квантование
+          ниже к ней не относятся. Каверы и автотексты по-прежнему делает ACE-Step. Модель
+          <a href="https://acemusic.ai" target="_blank" rel="noopener">ACE Music</a>, лицензия — ACE Music v1 Flash Community License.</p>
         <label class="field" title="Модель, которая планирует трек и пишет текст. 1.7B умнее, 0.6B легче по памяти. Без LM нет автотекста и перекраски в каверах"><span>Языковая модель (LM-планировщик)</span>
           <select id="s-lm">
             <option value="auto">Авто (по VRAM)</option>

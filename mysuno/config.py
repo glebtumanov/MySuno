@@ -18,6 +18,7 @@ SETTINGS_FILE = DATA / "settings.json"
 UI_STATE_FILE = DATA / "ui_state.json"   # содержимое форм «Создать» и «Каверы» (переживает перезапуск сервера)
 ACE_ROOT = ROOT / "vendor" / "ACE-Step-1.5"
 CHECKPOINTS_DIR = ACE_ROOT / "checkpoints"
+FLASH_ROOT = ROOT / "vendor" / "ACE-Music-V1-Flash"   # отдельное окружение и веса ACE Music V1 Flash
 WEB_DIR = Path(__file__).resolve().parent / "web"
 
 # Кэш Hugging Face держим внутри проекта (переводчик ru→en и т.п.).
@@ -31,7 +32,7 @@ if ACE_ROOT.exists() and str(ACE_ROOT) not in sys.path:
 for _d in (DATA, TRACKS_DIR, TMP_DIR, SOURCES_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
-DIT_MODELS = ("acestep-v15-turbo", "acestep-v15-sft", "acestep-v15-base")
+DIT_MODELS = ("acestep-v15-turbo", "acestep-v15-sft", "acestep-v15-base", "ace-music-v1-flash")
 LM_MODELS = ("auto", "none", "acestep-5Hz-lm-0.6B", "acestep-5Hz-lm-1.7B")
 
 DEFAULT_SETTINGS: dict[str, Any] = {

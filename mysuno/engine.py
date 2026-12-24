@@ -5,6 +5,7 @@ import contextlib
 import gc
 import os
 import random
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -12,8 +13,8 @@ from typing import Any, Callable
 
 from loguru import logger
 
-from . import config, presets, translate
-from .audio import convert_to_mp3
+from . import config, flash, presets, translate
+from .audio import convert_to_mp3, use_soundfile_in_torchaudio
 
 ProgressCb = Callable[[float, str], None]
 
@@ -27,6 +28,8 @@ LYRICS_LANGUAGES = {"en": "English", "ru": "Russian", "fr": "French", "es": "Spa
 NOISE_RATIO_LIMIT = 0.25   # доля 10-с окон с флэтностью > 0.15, после которой результат считаем «кашей»
 NOISE_FLAT_LIMIT = 0.10    # или медианная флэтность по треку
 STATIC_LIMIT = 0.60        # доля почти неизменных соседних 10-с окон = «дрон» (у нормальных треков < 0.3)
+COVER_FALLBACK = "acestep-v15-turbo"   # чем делать каверы, если в настройках выбрана Flash
+LYRICS_VRAM_GB = 5.5       # столько должно быть свободно, чтобы LM (1.7B) писала текст для Flash на видеокарте
 LM_BATCH_CHUNK = 4         # элементов за проход LM при батче (с CFG = 8 строк → быстрый декодер)
 MAX_BATCH = 16           # кандидатов на один трек: ACE даёт ≤8 за проход, остальное догенерируем порциями
 MAX_EXTRA_BATCH_CALLS = 15  # сколько раз догенерировать недостающих кандидатов (×16 порциями по 1 — 1+15)
@@ -114,6 +117,14 @@ def resolve_plan(settings: dict[str, Any], safe: bool = False, loaded: bool = Fa
         logger.warning("CUDA недоступна — переключаюсь на CPU")
         device = "cpu"
 
+    if settings["dit_model"] == flash.MODEL:
+        if device == "cpu":
+            raise EngineError("ACE Music V1 Flash работает только на видеокарте — выберите в настройках GPU или модель ACE-Step")
+        fast = bool(settings.get("fast_lm", True))
+        # offload держит текстовые энкодеры в ОЗУ: те же 30 с на минуту песни и тот же звук, но 9 ГБ VRAM вместо 14–15
+        return {"device": "cuda", "dit": flash.MODEL, "lm": flash.LM_NAME, "backend": "cuda-graph" if fast else "transformers",
+                "offload": safe or settings["offload"] != "off", "quant": None, "fast_lm": fast}
+
     from acestep.gpu_config import get_gpu_config, resolve_lm_backend, set_global_gpu_config
 
     lm_setting = settings["lm_model"]
@@ -165,6 +176,7 @@ class AceEngine:
         self._lock = threading.RLock()
         self.dit = None
         self.llm = None
+        self.flash: flash.Flash | None = None          # процессы ACE Music V1 Flash (вместо dit/llm)
         self.plan: dict[str, Any] | None = None       # фактически загруженная конфигурация
         self._requested: dict[str, Any] | None = None  # план до загрузки (для сравнения с настройками)
         self._safe_mode = False                        # включается после нехватки VRAM
@@ -194,7 +206,7 @@ class AceEngine:
             "fatal": self._fatal is not None,
             "load_seconds": self.load_seconds,
             "warmup_seconds": self.warmup_seconds,
-            "lm_ready": bool(self.llm is not None and getattr(self.llm, "llm_initialized", False)),
+            "lm_ready": self.flash is not None or _lm_ready(self.llm),
         }
 
     def busy(self) -> bool:
@@ -218,8 +230,14 @@ class AceEngine:
                 self.llm.unload()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("LM unload: {}", exc)
+        if self.flash is not None:
+            try:
+                self.flash.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Flash close: {}", exc)
         self.dit = None
         self.llm = None
+        self.flash = None
         gc.unfreeze()   # объекты прежних моделей снова доступны сборщику мусора
         gc.collect()
         try:
@@ -231,6 +249,11 @@ class AceEngine:
             pass
 
     def _download(self, plan: dict[str, Any], progress: ProgressCb) -> None:
+        if plan["dit"] == flash.MODEL:
+            if not flash.installed():
+                raise EngineError("ACE Music V1 Flash не установлена. Выполните в папке MySuno: "
+                                  "powershell -ExecutionPolicy Bypass -File setup.ps1 -Flash")
+            return
         from acestep.model_downloader import ensure_dit_model, ensure_lm_model, ensure_main_model
 
         ckpt = config.CHECKPOINTS_DIR
@@ -284,6 +307,9 @@ class AceEngine:
         self.warmup_seconds = None
         if (self.plan or {}).get("device") != "cuda":
             return
+        if self.flash is not None:
+            self._warmup_flash(progress)
+            return
         from acestep.inference import GenerationConfig, GenerationParams, generate_music
 
         progress(0.9, "Прогрев моделей…")
@@ -306,6 +332,21 @@ class AceEngine:
             self._note_if_fatal(exc)
         self.warmup_seconds = round(time.time() - t, 1)
         logger.info("Прогрев завершён за {} с", self.warmup_seconds)
+
+    def _warmup_flash(self, progress: ProgressCb) -> None:
+        """Короткая песня вхолостую: захват CUDA-графа LM и ядра DiT/декодера."""
+        progress(0.9, "Прогрев Flash…")
+        t = time.time()
+        tmp = config.TMP_DIR / f"flash-warmup-{os.getpid()}"
+        try:
+            self.flash.generate({"caption": "ambient, soft pads, instrumental", "duration": 6, "seed": 1, "abc": False},
+                                tmp, cancelled=threading.Event(), progress=lambda *_: None)
+        except Exception as exc:  # noqa: BLE001 — прогрев необязателен
+            logger.warning("Прогрев Flash не удался: {}", exc)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.warmup_seconds = round(time.time() - t, 1)
+        logger.info("Прогрев Flash завершён за {} с", self.warmup_seconds)
 
     @staticmethod
     def _looks_like_noise(result, allow_static: bool = False) -> str | None:
@@ -440,8 +481,15 @@ class AceEngine:
         return False
 
     def _load(self, plan: dict[str, Any], progress: ProgressCb) -> None:
+        if plan["dit"] == flash.MODEL:
+            progress(0.05, "Загрузка ACE Music V1 Flash…")
+            self.flash = flash.Flash(fast_lm=plan["fast_lm"], low_vram=plan["offload"])
+            self.flash.wait_ready()
+            return
+
         import torch
 
+        use_soundfile_in_torchaudio()
         from acestep.handler import AceStepHandler
 
         from .lmhandler import FastLLMHandler
@@ -518,7 +566,11 @@ class AceEngine:
     def _dispatch(self, req: dict[str, Any], settings: dict[str, Any], progress: ProgressCb,
                   out_dir: Path, safe: bool) -> dict[str, Any]:
         if req.get("task") == "cover":
+            if settings["dit_model"] == flash.MODEL:   # каверы умеет только ACE-Step — на время кавера загружаем её
+                settings = {**settings, "dit_model": COVER_FALLBACK}
             return self._generate_cover(req, settings, progress, out_dir, safe)
+        if settings["dit_model"] == flash.MODEL:
+            return self._generate_flash(req, settings, progress, out_dir, safe)
         return self._generate(req, settings, progress, out_dir, safe)
 
     # ---- каверы ----
@@ -635,9 +687,149 @@ class AceEngine:
                               "source_caption": und["caption"] if und else None,
                               "source_understanding": _jsonable(und) if und else None}}
 
+    # ---- ACE Music V1 Flash ----
+    def _flash_lyrics(self, caption: str, language: str, temperature: float,
+                      progress: ProgressCb) -> tuple[str, dict[str, Any]]:
+        """Flash тексты не пишет — их сочиняет LM ACE-Step: на видеокарте, если рядом с Flash есть место, иначе на CPU."""
+        import torch
+        from acestep.model_downloader import ensure_lm_model
+
+        from .lmhandler import FastLLMHandler
+
+        name = "acestep-5Hz-lm-1.7B"
+        ok, msg = ensure_lm_model(name, config.CHECKPOINTS_DIR)
+        gpu = torch.cuda.mem_get_info()[0] >= LYRICS_VRAM_GB * 2**30
+        where = "" if gpu else " (CPU, около минуты)"
+        progress(0.02, f"Загрузка LM для текста песни{where}…")
+        llm = FastLLMHandler()
+        llm.fast_enabled = False    # ради одного текста прогрев быстрого декодера не окупается
+        llm.cancel_check = self.check_cancel
+        try:
+            if ok:   # bf16 и на CPU: вдвое быстрее fp32; INT8 портит текст
+                msg, ok = llm.initialize(checkpoint_dir=str(config.CHECKPOINTS_DIR), lm_model_path=name, backend="pt",
+                                         device="cuda" if gpu else "cpu", offload_to_cpu=False, dtype=torch.bfloat16)
+            if not ok:
+                logger.warning("LM для текста не загрузилась: {}", msg)
+                return "", {}
+            progress(0.03, f"LM пишет текст песни{where}…")
+            return _write_lyrics(llm, caption, language, temperature)
+        finally:
+            llm.unload()   # память нужна Flash и оценщикам
+            gc.collect()
+            torch.cuda.empty_cache()
+
+    def _generate_flash(self, req: dict[str, Any], settings: dict[str, Any], progress: ProgressCb,
+                        out_dir: Path, safe: bool) -> dict[str, Any]:
+        """Генерация на ACE Music V1 Flash. Варианты делаются по одному, у каждого свой seed (все воспроизводимы).
+
+        Модель сама строит план песни по описанию, поэтому ручки ACE-Step (guidance, сэмплер, температура LM,
+        исключение жанров) к ней не относятся; действуют длительность, BPM, тональность, seed и число шагов.
+        """
+        from types import SimpleNamespace
+
+        with self._lock:
+            t0 = time.time()
+            stages: dict[str, float] = {}
+            progress(0.01, "Подготовка запроса…")
+            prompt = (req.get("prompt") or "").strip()
+            description_en = translate.ru_to_en(prompt) if settings.get("translate", True) else prompt
+            stages["translate"] = round(time.time() - t0, 2)
+            caption, negative = presets.build_caption(
+                req.get("genres") or [], req.get("moods") or [], req.get("vocal") or "auto",
+                description_en, req.get("negative_genres") or [],
+            )
+            instrumental = presets.is_instrumental(req.get("vocal") or "auto") or bool(req.get("instrumental"))
+            if not caption:
+                caption = "instrumental music" if instrumental else "music"
+            elif instrumental and "instrumental" not in caption.lower():
+                caption += ", instrumental"
+            self.ensure_loaded(settings, progress, safe=safe or self._safe_mode)
+
+            duration = float(req.get("duration", 60))
+            language = req.get("vocal_language") or "ru"
+            lyrics, lm_sample = (req.get("lyrics") or "").strip(), {}
+            if instrumental:
+                lyrics = "[Instrumental]"
+            elif not lyrics and req.get("auto_lyrics", True):
+                temperature = float(req.get("temperature") if req.get("temperature") is not None else 0.85)
+                lyrics, lm_sample = self._flash_lyrics(caption, language, temperature, progress)
+            stages["prepare"] = round(time.time() - t0 - stages["translate"], 2)
+            if len(caption) + len(lyrics) > flash.MAX_TEXT:
+                raise EngineError(f"Описание и текст песни вместе длиннее {flash.MAX_TEXT} символов — сократите их")
+
+            batch = max(1, min(MAX_BATCH, int(req.get("batch", 1))))
+            rank_mode = bool(req.get("rank")) and batch > 1
+            seed = req.get("seed")
+            user_random = seed is None or int(seed) < 0
+            options = {
+                "caption": caption, "lyrics": lyrics, "duration": duration, "abc": False,
+                "bpm": req.get("bpm") or lm_sample.get("bpm") or None,
+                "keyscale": flash.key_name(req.get("keyscale") or lm_sample.get("keyscale") or ""),
+                "steps": min(int(req["steps"]), flash.MAX_STEPS) if req.get("steps") else None,
+            }
+            out_format = req.get("format") or settings["audio_format"]
+            out_dir.mkdir(parents=True, exist_ok=True)
+            ambient_ok = bool({"ambient", "lofi", "classical"} & set(req.get("genres") or []))
+            tracks, retries_used = [], 0
+            t_gen = time.time()
+            for i in range(batch):
+                retries = MAX_NOISE_RETRIES if (req.get("guard", True) and batch == 1 and user_random) else 0
+                attempt = 0
+                while True:
+                    self.check_cancel()
+                    track_seed = random.randrange(2**32) if user_random else (int(seed) + i) % 2**32
+
+                    def cb(value: float, desc: str, _i: int = i) -> None:
+                        progress(0.05 + 0.85 * (_i + value) / batch, f"{desc} ({_i + 1}/{batch})" if batch > 1 else desc)
+
+                    result = self.flash.generate({**options, "seed": track_seed}, out_dir / f"session-{i}-{attempt}",
+                                                 cancelled=self._cancel, progress=cb)
+                    self.check_cancel()
+                    audio = result["audio"]
+                    if audio is None or not len(audio):
+                        raise EngineError("Flash вернула пустой звук")
+                    reason = None if attempt >= retries else self._looks_like_noise(
+                        SimpleNamespace(audios=[{"tensor": _as_tensor(audio), "sample_rate": 48000}]), ambient_ok)
+                    if reason is None:
+                        break
+                    attempt += 1
+                    retries_used += 1
+                    logger.warning("Брак: {} — перегенерирую ({}/{})", reason, attempt, retries)
+                path = out_dir / f"flash-{i}.{out_format}"
+                flash.save(audio, path)
+                meta = result["metadata"]
+                tracks.append({
+                    "path": str(path), "seed": track_seed, "duration": round(len(audio) / 48000, 2),
+                    "ace": _jsonable({**{k: v for k, v in result["options"].items() if k != "sampling"},
+                                      "inference_steps": result["options"].get("steps"), "vocal_language": language,
+                                      "bpm": meta.get("bpm"), "keyscale": meta.get("keyscale"),
+                                      "timesignature": meta.get("timesignature")}),
+                    "generation": {"lm_metadata": _jsonable(meta), "config": {"batch_size": 1}, "reproducible": True,
+                                   "out_format": out_format, "lm_sample": _jsonable(lm_sample),
+                                   "settings": _jsonable(settings)},
+                })
+            stages["generate_music"] = round(time.time() - t_gen, 2)
+            stages["noise_retries"] = retries_used
+
+            if rank_mode:
+                t_rank = time.time()
+                self._rank(tracks, lyrics, instrumental, caption, progress)
+                stages["rank"] = round(time.time() - t_rank, 2)
+                if not req.get("keep_all"):
+                    for extra_track in tracks[1:]:
+                        Path(extra_track["path"]).unlink(missing_ok=True)
+                    tracks = tracks[:1]
+            stages["total"] = round(time.time() - t0, 2)
+            return {
+                "stages": stages, "ranked": rank_mode, "tracks": tracks, "caption": caption,
+                "description_en": description_en, "negative": negative, "lyrics": lyrics,
+                "gen_seconds": round(time.time() - t0, 1), "plan": dict(self.plan or {}), "time_costs": {},
+                "generation": tracks[0]["generation"],
+            }
+
     def _generate(self, req: dict[str, Any], settings: dict[str, Any], progress: ProgressCb,
                   out_dir: Path, safe: bool) -> dict[str, Any]:
-        from acestep.inference import GenerationConfig, GenerationParams, create_sample, generate_music
+        from acestep.inference import GenerationConfig, GenerationParams, generate_music
 
         with self._lock:
             t0 = time.time()
@@ -654,7 +846,7 @@ class AceEngine:
                 caption = "instrumental music" if presets.is_instrumental(req.get("vocal", "")) else "music"
 
             self.ensure_loaded(settings, progress, safe=safe or self._safe_mode)
-            llm_ready = bool(self.llm is not None and getattr(self.llm, "llm_initialized", False))
+            llm_ready = _lm_ready(self.llm)
             turbo = "turbo" in self.plan["dit"]
 
             cover = req.get("task") == "cover"
@@ -671,18 +863,7 @@ class AceEngine:
                 lyrics = "[Instrumental]"
             elif not lyrics and req.get("auto_lyrics", True) and llm_ready and not cover:
                 progress(0.2, "LM пишет текст песни…")
-                # LM иногда вместо текста отдаёт одни теги ([Instrumental], [Intro]…) — тогда вокала не будет; повторяем
-                for attempt in range(1 + LYRICS_RETRIES):
-                    sample = create_sample(self.llm, query=_with_language(caption, language), instrumental=False,
-                                           vocal_language=language, temperature=temperature)
-                    if not (sample.success and sample.lyrics) or _has_sung_lines(sample.lyrics):
-                        break
-                    logger.info("LM не написала текст (попытка {}), повторяю", attempt + 1)
-                if sample.success and sample.lyrics:
-                    lyrics = sample.lyrics
-                    lm_sample = {"bpm": sample.bpm, "keyscale": sample.keyscale}
-                else:
-                    logger.warning("create_sample: {}", sample.error or sample.status_message)
+                lyrics, lm_sample = _write_lyrics(self.llm, caption, language, temperature)
 
             steps = req.get("steps") or (TURBO_STEPS if turbo else EDIT_STEPS if edit_mode else QUALITY_STEPS)
             seed = req.get("seed")
@@ -904,6 +1085,29 @@ def _jsonable(value: Any, drop: frozenset[str] = frozenset()) -> Any:
     return _SKIP
 
 
+def _lm_ready(llm) -> bool:
+    return bool(llm is not None and getattr(llm, "llm_initialized", False))
+
+
+def _write_lyrics(llm, caption: str, language: str, temperature: float) -> tuple[str, dict[str, Any]]:
+    """Текст песни от LM ACE-Step + предложенные ею темп и тональность; ("", {}) — не получилось.
+
+    LM иногда вместо текста отдаёт одни теги ([Instrumental], [Intro]…) — тогда вокала не будет; переспрашиваем.
+    """
+    from acestep.inference import create_sample
+
+    for attempt in range(1 + LYRICS_RETRIES):
+        sample = create_sample(llm, query=_with_language(caption, language), instrumental=False,
+                               vocal_language=language, temperature=temperature)
+        if not (sample.success and sample.lyrics) or _has_sung_lines(sample.lyrics):
+            break
+        logger.info("LM не написала текст (попытка {}), повторяю", attempt + 1)
+    if sample.success and sample.lyrics:
+        return sample.lyrics, {"bpm": sample.bpm, "keyscale": sample.keyscale}
+    logger.warning("create_sample: {}", sample.error or sample.status_message)
+    return "", {}
+
+
 def _with_language(caption: str, language: str) -> str:
     """Запрос на текст песни с явным языком: ACE ограничивает язык только в метаданных, а сам текст LM пишет как хочет."""
     name = LYRICS_LANGUAGES.get(language)
@@ -922,6 +1126,13 @@ def _seed_lm(seed: int) -> None:
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+
+
+def _as_tensor(audio):
+    """float32 [n, 2] → тензор [2, n], каким его отдаёт ACE-Step."""
+    import torch
+
+    return torch.from_numpy(audio.T.copy())
 
 
 def _is_oom(exc: BaseException) -> bool:

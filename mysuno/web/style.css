@@ -25,6 +25,7 @@ h2 { margin: 0 0 14px; font-size: 20px; }
 h3 { margin: 14px 0 10px; font-size: 16px; }
 .muted { color: var(--muted); }
 .hint { color: var(--muted); font-size: 12.5px; margin: 6px 0 0; }
+.field-hint { margin: 0 0 14px; }
 
 /* ---------- верхняя панель ---------- */
 .topbar {
