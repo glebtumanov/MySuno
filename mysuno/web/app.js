@@ -638,7 +638,7 @@ function applyRequestToForm(req) {
   S.vocal = req.vocal || "auto";
   setTo(S.voice, req.voice || []);
   $("#f-lyrics").value = req.lyrics || "";
-  $("#f-duration").value = req.duration || 60;
+  $("#f-duration").value = req.duration || $("#f-duration").defaultValue;
   setSeg("#f-durMode", req.duration_mode || "about");
   $("#f-fade").checked = req.fade_end !== false;
   setKey(req.keyscale);
