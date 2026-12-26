@@ -1,6 +1,6 @@
-"""Smoke-тест без UI: python scripts/smoke_test.py [--cpu] [--seconds 15] [--vocal]
+r"""Генерация без сервера и интерфейса: .venv\Scripts\python.exe scripts\smoke_test.py [--seconds 15] [--vocal]
 
-Загружает модели, генерирует короткий трек и печатает время. Результат — в data/tmp/smoke.
+Сервер остановить! Загружает модель, делает короткий трек и печатает время. Результат — в data/tmp/smoke.
 """
 import argparse
 import sys
@@ -12,46 +12,39 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from mysuno import config  # noqa: E402
 from mysuno.engine import get_engine, hardware  # noqa: E402
 
+LYRICS = "[Verse 1]\nДождь стучит по крыше,\nТихо город спит.\n\n[Chorus]\nЯ тебя услышу,\nСердце говорит."
 
-def main() -> int:
+
+def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cpu", action="store_true", help="принудительно CPU, без LM")
     ap.add_argument("--seconds", type=int, default=15)
     ap.add_argument("--vocal", action="store_true", help="с вокалом (русский текст)")
-    ap.add_argument("--no-lm", action="store_true")
     args = ap.parse_args()
 
     print("Железо:", hardware())
-    settings = config.load_settings()
-    if args.cpu:
-        settings.update(device="cpu", lm_model="none")
-    if args.no_lm:
-        settings["lm_model"] = "none"
-
-    def progress(value, desc):
-        print(f"  [{value * 100:5.1f}%] {desc}")
-
-    req = {
+    request = {
         "prompt": "спокойная лирическая композиция, осенний дождь",
-        "genres": ["ambient"] if not args.vocal else ["pop", "ballad"],
+        "genres": ["pop", "ballad"] if args.vocal else ["ambient"],
         "vocal": "female" if args.vocal else "none",
-        "lyrics": "[verse]\nДождь стучит по крыше,\nТихо город спит.\n\n[chorus]\nЯ тебя услышу,\nСердце говорит." if args.vocal else "",
+        "lyrics": LYRICS if args.vocal else "",
         "duration": args.seconds,
-        "temperature": 0.85,
         "batch": 1,
         "format": "flac",
     }
-    eng = get_engine()
-    t0 = time.time()
-    out = eng.generate(req, settings, progress, config.TMP_DIR / "smoke")
-    print(f"\nГотово за {time.time() - t0:.1f} с (генерация {out['gen_seconds']} с)")
+    engine = get_engine()
+    started = time.time()
+    try:
+        out = engine.generate(request, config.load_settings(), lambda value, text: print(f"  [{value * 100:5.1f}%] {text}"),
+                              config.TMP_DIR / "smoke")
+    finally:
+        engine.unload()
+    print(f"\nГотово за {time.time() - started:.1f} с (генерация {out['gen_seconds']} с)")
     print("План:", out["plan"])
-    print("Caption:", out["caption"])
-    for t in out["tracks"]:
-        print("Файл:", t["path"], f"{t['duration']} с, seed={t['seed']}")
-    print("Тайминги:", out["time_costs"])
-    return 0
+    print("Описание:", out["caption"])
+    for track in out["tracks"]:
+        print("Файл:", track["path"], f"{track['duration']} с, seed={track['seed']}")
+    print("Этапы, с:", out["stages"])
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

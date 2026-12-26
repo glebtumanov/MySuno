@@ -1,26 +1,16 @@
-"""Стресс-тест движка по HTTP (сервер запущен): python scripts/api_stress.py
+r"""Стресс-тест движка по HTTP (сервер запущен): .venv\Scripts\python.exe scripts\api_stress.py
 
-Проверяет: предзагрузку, батчи, длинные треки, автотекст, тихий режим без LM, отмену посреди генерации и то,
-что после отмены движок продолжает работать. Тестовые треки удаляются в конце.
+Проверяет предзагрузку, несколько вариантов, выбор лучшего, длинную песню, режимы длительности, инструментал, отмену
+посреди генерации и то, что после отмены движок продолжает работать. Тестовые треки в конце удаляются в корзину.
 """
-import json
 import subprocess
 import sys
 import time
-import urllib.request
 
-BASE = "http://127.0.0.1:8000"
-LYRICS = ("[verse]\nДождь стучит по крыше,\nТихо город спит.\nЯ тебя услышу,\nСердце говорит.\n\n"
-          "[chorus]\nОсень, осень, осень,\nТы со мной одна.\nПусть идут дожди,\nНе нужна весна.")
+from http_api import FINISHED, call, delete_tracks, generate, get_job, wait_engine, wait_job
+
 created: list[str] = []
 failures: list[str] = []
-
-
-def call(path, method="GET", body=None):
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.loads(r.read())
 
 
 def vram() -> str:
@@ -28,83 +18,54 @@ def vram() -> str:
     return out.stdout.strip()
 
 
-def wait_job(job_id, timeout=600):
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        j = next((x for x in call("/api/jobs")["jobs"] if x["id"] == job_id), None)
-        if j and j["status"] in ("done", "error", "cancelled"):
-            return j, time.time() - t0
-        time.sleep(0.4)
-    raise TimeoutError(job_id)
-
-
-def check(name, cond, extra=""):
-    print(f"  {'OK ' if cond else 'FAIL'} {name} {extra}")
-    if not cond:
+def check(name: str, passed: bool, extra: str = "") -> None:
+    print(f"  {'OK ' if passed else 'FAIL'} {name} {extra}", flush=True)
+    if not passed:
         failures.append(name)
 
 
-def gen(label, **kw):
-    body = {"prompt": "лирическая поп-баллада про осень", "genres": ["pop", "ballad"], "vocal": "female",
-            "lyrics": LYRICS, "batch": 1, "title": f"stress {label}", **kw}
-    job = call("/api/generate", "POST", body)
-    j, dt = wait_job(job["id"])
-    created.extend(j["track_ids"])
-    print(f"{label:38} {j['status']:9} {dt:6.1f} с  треков: {len(j['track_ids'])}  {j['error'] or ''}", flush=True)
-    return j, dt
+def song(label: str, expected: int = 1, **fields) -> None:
+    job, seconds = generate(f"stress {label}", **fields)
+    created.extend(job["track_ids"])
+    check(label, job["status"] == "done" and len(job["track_ids"]) == expected,
+          f"({job['status']}, {seconds:.1f} с, треков: {len(job['track_ids'])}) {job['error'] or ''}")
 
 
-def main():
-    print("== предзагрузка ==")
-    t0 = time.time()
-    while call("/api/info")["engine"]["state"] in ("unloaded", "loading") and time.time() - t0 < 180:
-        time.sleep(1)
-    eng = call("/api/info")["engine"]
-    check("модели готовы после старта", eng["state"] == "ready", f"(загрузка {eng['load_seconds']} с, прогрев {eng['warmup_seconds']} с, "
-          f"fast_lm={eng['plan']['fast_lm']}, VRAM {vram()})")
-
-    print("== генерации ==")
-    j, dt = gen("30с с вокалом", duration=30)
-    check("30 с", j["status"] == "done")
-    j, dt = gen("120с батч 2 (LM)", duration=120, batch=2)
-    check("120 с x2", j["status"] == "done" and len(j["track_ids"]) == 2)
-    j, dt = gen("60с батч 4 (LM)", duration=60, batch=4)
-    check("60 с x4", j["status"] == "done" and len(j["track_ids"]) == 4)
-    j, dt = gen("300с (LM)", duration=300)
-    check("300 с", j["status"] == "done")
-    j, dt = gen("45с автотекст (create_sample)", duration=45, lyrics="")
-    tr = call("/api/tracks")["tracks"]
-    got = next((t for t in tr if t["id"] in j["track_ids"]), None)
-    check("автотекст", j["status"] == "done" and bool(got and got["lyrics"].strip()), f"(строк текста: {len((got or {}).get('lyrics', '').splitlines())})")
-    j, dt = gen("120с без LM-планирования", duration=120, thinking=False)
-    check("без LM", j["status"] == "done")
-    j, dt = gen("30с инструментал", duration=30, vocal="none", lyrics="")
-    check("инструментал", j["status"] == "done")
-
-    print("== отмена ==")
-    job = call("/api/generate", "POST", {"prompt": "эпическая музыка", "genres": ["cinematic"], "vocal": "none",
-                                         "duration": 240, "title": "stress cancel"})
-    while True:
-        j = next(x for x in call("/api/jobs")["jobs"] if x["id"] == job["id"])
-        if j["status"] == "running" and j["progress"] > 0.28:
-            break
+def cancel_running() -> None:
+    job_id = call("/api/generate", "POST", {"prompt": "эпическая музыка", "genres": ["cinematic"], "vocal": "none",
+                                            "duration": 240, "title": "stress отмена"})["id"]
+    while (job := get_job(job_id))["status"] not in FINISHED and not (job["status"] == "running" and job["progress"] > 0.28):
         time.sleep(0.2)
-    time.sleep(1.5)
-    t_c = time.time()
-    resp = call(f"/api/jobs/{job['id']}", "DELETE")
-    j, _ = wait_job(job["id"], timeout=60)
-    check("отмена выполняющейся", j["status"] == "cancelled", f"(действие {resp['action']}, остановилась за {time.time() - t_c:.1f} с)")
-    j, dt = gen("после отмены 30с", duration=30)
-    check("движок работает после отмены", j["status"] == "done")
+    started = time.time()
+    action = call(f"/api/jobs/{job_id}", "DELETE")["action"]
+    if action == "removed":   # успела закончиться раньше
+        created.extend(job["track_ids"])
+        return check("отмена выполняющейся", False, "(генерация закончилась до отмены)")
+    job = wait_job(job_id, timeout=120)
+    check("отмена выполняющейся", job["status"] == "cancelled", f"(остановилась за {time.time() - started:.1f} с)")
 
+
+def main() -> None:
+    print("== предзагрузка ==")
+    engine = wait_engine()
+    check("модель готова после старта", engine["state"] == "ready",
+          f"(загрузка {engine['load_seconds']} с, прогрев {engine['warmup_seconds']} с, VRAM {vram()})")
+    try:
+        print("== генерации ==")
+        song("30 с", duration=30)
+        song("60 с, 4 варианта", duration=60, batch=4, expected=4)
+        song("60 с, лучший из 2", duration=60, batch=2, rank=True)
+        song("длина по тексту", duration=60, duration_mode="auto")
+        song("300 с, точно", duration=300, duration_mode="exact")
+        song("инструментал", duration=30, vocal="none", lyrics="")
+        print("== отмена ==")
+        cancel_running()
+        song("30 с после отмены", duration=30)
+    finally:
+        delete_tracks(created)
     print("== итог ==")
-    eng = call("/api/info")["engine"]
-    print("движок:", eng["state"], "fast_lm:", eng["plan"]["fast_lm"], "| VRAM", vram())
-    for tid in created:
-        try:
-            call(f"/api/tracks/{tid}", "DELETE")
-        except Exception:
-            pass
+    engine = call("/api/info")["engine"]
+    print("движок:", engine["state"], engine["plan"], "| VRAM", vram())
     print("удалено тестовых треков:", len(created))
     print("ПРОВАЛЕНО:" if failures else "ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ", failures or "")
     sys.exit(1 if failures else 0)

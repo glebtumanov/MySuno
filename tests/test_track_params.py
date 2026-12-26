@@ -5,34 +5,31 @@ from pathlib import Path
 
 import numpy as np
 
-from mysuno import jobs
-from mysuno.engine import _ACE_DROP, _jsonable
+from mysuno import jobs, metadata
+from mysuno.engine import _jsonable
 
 
 class JsonableTest(unittest.TestCase):
-    def test_drops_heavy_and_non_json(self):
-        params = {"seed": np.int64(42), "shift": np.float32(3.0), "audio_codes": "<|audio_code_1|>" * 1000,
-                  "src_audio": "C:/tmp/src.wav", "tensor": object(), "timesteps": [np.float64(0.5), 0.25],
+    def test_drops_non_json(self):
+        params = {"seed": np.int64(42), "shift": np.float32(3.0), "tensor": object(), "timesteps": [np.float64(0.5), 0.25],
                   "path": Path("x.wav"), "nested": {"bpm": 120, "obj": object()}}
-        out = _jsonable(params, drop=_ACE_DROP)
+        out = _jsonable(params)
         self.assertEqual(out, {"seed": 42, "shift": 3.0, "timesteps": [0.5, 0.25], "path": "x.wav",
                                "nested": {"bpm": 120}})
         json.dumps(out)
 
 
-class CoverInfoTest(unittest.TestCase):
-    def test_not_cover(self):
-        self.assertIsNone(jobs._cover_info({"task": None}, {}, {}))
-
-    def test_cover_segment_and_method(self):
-        req = {"task": "cover", "source_id": "s1", "source_name": "Песня", "start": 12.5, "duration": 30,
-               "cover_strength": 0.6, "cover_noise": 0.2, "end": None}
-        result = {"cover": {"mode": "auto", "methods": ["cover", "edit"], "flow_n_max": 0.92}}
-        info = jobs._cover_info(req, result, {"method": "edit"})
-        self.assertEqual(info["method"], "edit")
-        self.assertEqual((info["start"], info["end"], info["length"]), (12.5, 42.5, 30.0))
-        self.assertEqual(info["methods"], ["cover", "edit"])
-        self.assertEqual((info["strength"], info["noise"], info["source_id"]), (0.6, 0.2, "s1"))
+class TrackMetaTest(unittest.TestCase):
+    def test_record_has_everything_to_repeat_the_song(self):
+        req = {"prompt": "дождь", "genres": ["rock"], "bpm": None, "folder": "Рок"}
+        track = {"duration": 61.5, "seed": 7, "generation": {"ace": {"inference_steps": 16, "bpm": 98, "keyscale": "A minor"}}}
+        result = {"caption": "rock, rain", "description_en": "rain", "lyrics": "[Instrumental]", "gen_seconds": 20.0,
+                  "plan": {"dit": "ace-music-v1-flash"}, "stages": {"total": 20.0}, "ranked": True}
+        meta = jobs._track_meta(req, result, track, 1, 4)
+        self.assertTrue(metadata.valid_id(meta["id"]))
+        self.assertEqual((meta["model"], meta["genres"], meta["bpm"], meta["keyscale"], meta["seed"], meta["summary"]),
+                         ("ace-music-v1-flash", ["Rock"], 98, "A minor", 7, "шагов 16"))
+        self.assertEqual((meta["params"]["request"], meta["params"]["batch_size"], meta["params"]["ranked"]), (req, 4, True))
 
 
 if __name__ == "__main__":

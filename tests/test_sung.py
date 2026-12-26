@@ -88,12 +88,12 @@ class FinishWordsTest(unittest.TestCase):
         if not loud:
             audio[-5 * 48000:] *= np.linspace(1, 0, 5 * 48000)[:, None].astype(np.float32) ** 4
         generate = mock.Mock(return_value={"audio": noise(again)} if again else None)
-        me = SimpleNamespace(flash=SimpleNamespace(generate=generate), _cancel=None, check_cancel=lambda: None,
-                             _scorer_device=lambda: "cpu")
+        me = SimpleNamespace(flash=SimpleNamespace(generate=generate), _cancel=None, check_cancel=lambda: None)
         with mock.patch.object(quality, "whisper_ready", return_value=True), \
+                mock.patch.object(engine, "_scorer_device", return_value="cpu"), \
                 mock.patch.object(quality, "heard", side_effect=heard) as listened:
-            _, out, info = engine.AceEngine._finish_words(me, {"audio": audio}, LYRICS, {"max_duration": 600}, Path("."),
-                                                       lambda *_: None, trim=True)
+            _, out, info = engine.Engine._finish_words(me, {"audio": audio}, {"lyrics": LYRICS, "max_duration": 600}, Path("."),
+                                                    lambda *_: None, trim=True)
         return round(len(out) / 48000, 1), info, generate, listened
 
     def test_quiet_ending_is_not_checked(self):

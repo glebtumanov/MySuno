@@ -1,43 +1,36 @@
-"""Скачивание весов: python -m mysuno.download  (ACE-Step + переводчик ru→en)."""
+"""Скачивание вспомогательных моделей: python -m mysuno.download  (переводчик ru→en и оценщики качества).
+
+Веса самой Flash скачивает setup.ps1. Без этих моделей приложение тоже работает: описание не переводится, а оценщики
+загрузятся при первом использовании.
+"""
 from __future__ import annotations
 
 import sys
 
-from . import config
+from . import config, quality, translate  # noqa: F401 — config задаёт HF_HOME до загрузки huggingface_hub
+
+_TEXT = ["*.json", "*.txt"]
+MODELS = (   # что это, репозиторий, какие файлы нужны
+    ("Переводчик ru→en, ~300 МБ", translate.MODEL_ID, ["*.json", "*.spm", "*.bin"]),
+    ("Оценка звука (Audiobox), ~0.4 ГБ", "facebook/audiobox-aesthetics", [*_TEXT, "*.safetensors"]),
+    ("Соответствие описанию (CLAP), ~1.1 ГБ", quality.CLAP_ID, [*_TEXT, "*.safetensors", "*.bin"]),
+    ("Распознавание слов (Whisper), ~1.5 ГБ", quality.WHISPER_ID, [*_TEXT, "*.safetensors"]),
+)
 
 
 def main() -> int:
-    from acestep.model_downloader import ensure_main_model
+    from huggingface_hub import snapshot_download
 
-    print(f"Каталог чекпоинтов: {config.CHECKPOINTS_DIR}")
-    ok, msg = ensure_main_model(config.CHECKPOINTS_DIR)
-    print(msg)
-    if not ok:
-        return 1
-
-    print("Загрузка переводчика ru→en (Helsinki-NLP/opus-mt-ru-en, ~300 МБ)…")
-    try:
-        from transformers import MarianMTModel, MarianTokenizer
-
-        from .translate import MODEL_ID
-
-        MarianTokenizer.from_pretrained(MODEL_ID)
-        MarianMTModel.from_pretrained(MODEL_ID)
-    except Exception as exc:  # noqa: BLE001
-        print(f"Переводчик не скачался ({exc}); приложение будет работать без перевода.")
-    print("Загрузка оценщиков качества (Audiobox ~0.4 ГБ, CLAP ~1.1 ГБ, Whisper ~1.5 ГБ) — нужны для режимов «Хорошо/Максимум»…")
-    try:
-        from huggingface_hub import snapshot_download
-
-        from . import quality
-
-        for repo in ("facebook/audiobox-aesthetics", quality.CLAP_ID, quality.WHISPER_ID):
-            snapshot_download(repo, allow_patterns=["*.json", "*.safetensors", "*.txt", "*.model", "*.bin"]
-                              if repo != quality.WHISPER_ID else ["*.json", "*.safetensors", "*.txt"])
-    except Exception as exc:  # noqa: BLE001
-        print(f"Оценщики не скачались ({exc}); они загрузятся при первом использовании режима выбора лучшего.")
-    print("Готово.")
-    return 0
+    failed = 0
+    for title, repo, files in MODELS:
+        print(f"{title}…", flush=True)
+        try:
+            snapshot_download(repo, allow_patterns=files)
+        except Exception as exc:  # noqa: BLE001 — одна недоступная модель не мешает скачать остальные
+            failed += 1
+            print(f"  не скачалась: {exc}")
+    print("Готово." if not failed else f"Не скачано моделей: {failed}. Проверьте доступ к Hugging Face и запустите ещё раз.")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

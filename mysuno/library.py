@@ -2,7 +2,7 @@
 
 Источник правды — диск. База data/index.db — только кэш для быстрых списков и поиска: её можно удалить, и она
 соберётся заново по файлам. Правки извне (Проводник, другие программы) находит sync(), её раз в секунду-две
-вызывает LibraryWatcher.
+вызывает Watcher.
 
 Порядок записи всегда «сначала файл, потом кэш». Если файл занят другой программой, изменение метаданных остаётся в кэше
 с пометкой dirty и дописывается в файл, как только он освободится.
@@ -26,7 +26,6 @@ from . import config, files, metadata, tags
 ALL = "*"           # «Все треки»: такого имени папки в Windows быть не может
 ROOT = ""           # треки без папки лежат в корне
 _VERSION = 1
-_MODEL = "IFNULL(CAST(json_extract(meta, '$.model') AS TEXT), '')"   # пусто — модель неизвестна
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tracks (
     id         TEXT PRIMARY KEY,
@@ -84,22 +83,15 @@ class Library:
             self._conn.close()
 
     # ---- папки ---------------------------------------------------------
-    def list_folders(self, rating: str = "all", model: str = ALL) -> dict[str, Any]:
-        """Дерево папок со счётчиками (с учётом фильтров оценки и модели). count — треки в самой папке, без вложенных.
-
-        models — какие модели есть среди треков (с учётом оценки, но не папки): из них состоит фильтр по модели.
-        """
+    def list_folders(self, rating: str = "all") -> dict[str, Any]:
+        """Дерево папок со счётчиками (с учётом фильтра оценки). count — треки в самой папке, без вложенных."""
         cond = _rating_cond(rating)
         with self._lock:
-            models = [{"id": m, "count": n} for m, n in self._conn.execute(
-                f"SELECT {_MODEL} AS m, COUNT(*) AS n FROM tracks WHERE {cond} GROUP BY m ORDER BY n DESC, m")]
-            by_model, args = ("", []) if model == ALL else (f" AND {_MODEL} = ?", [model])
-            counts = dict(self._conn.execute(
-                f"SELECT folder, COUNT(*) FROM tracks WHERE {cond}{by_model} GROUP BY folder", args).fetchall())
+            counts = dict(self._conn.execute(f"SELECT folder, COUNT(*) FROM tracks WHERE {cond} GROUP BY folder").fetchall())
             folders = [{"path": p, "name": p.rsplit("/", 1)[-1], "parent": _parent(p), "depth": p.count("/"),
                         "count": counts.get(p, 0)} for p in self._folders]
             return {"folders": folders, "total": sum(counts.values()), "unfiled": counts.get(ROOT, 0),
-                    "models": models, "root": str(self.root), "revision": self.revision}
+                    "root": str(self.root), "revision": self.revision}
 
     def create_folder(self, name: str, parent: str = ROOT) -> dict[str, Any]:
         name = files.clean_name(name)
@@ -201,10 +193,8 @@ class Library:
             raise KeyError("Файл трека удалён с диска")
         return path
 
-    def list_tracks(self, folder: str = ALL, search: str = "", rating: str = "all",
-                    model: str = ALL) -> list[dict[str, Any]]:
-        """folder: ALL — все, ROOT — без папки, иначе путь папки. Поиск внутри папки захватывает и вложенные.
-        model: ALL — любая, пусто — модель неизвестна (свои файлы), иначе имя модели."""
+    def list_tracks(self, folder: str = ALL, search: str = "", rating: str = "all") -> list[dict[str, Any]]:
+        """folder: ALL — все, ROOT — без папки, иначе путь папки. Поиск внутри папки захватывает и вложенные."""
         sql, args = f"SELECT * FROM tracks WHERE {_rating_cond(rating)}", []
         words = search.casefold().split()
         if folder != ALL:
@@ -214,9 +204,6 @@ class Library:
             else:
                 sql += " AND folder = ?"
                 args.append(folder)
-        if model != ALL:
-            sql += f" AND {_MODEL} = ?"
-            args.append(model)
         for word in words:
             sql += " AND instr(search, ?) > 0"
             args.append(word)
@@ -427,7 +414,7 @@ class Library:
               audio_key: str | None, duration: float | None, own: bool, dirty: bool = False) -> None:
         size, mtime = stat if type(stat) is tuple else (stat.st_size, stat.st_mtime_ns)
         title = _stem(path)
-        text = "\n".join([title, meta.get("prompt") or "", meta.get("caption") or "", meta.get("model") or "",
+        text = "\n".join([title, meta.get("prompt") or "", meta.get("caption") or "",
                           " ".join(g for g in meta.get("genres") or [] if isinstance(g, str))]).casefold()
         self._conn.execute(
             "INSERT OR REPLACE INTO tracks(id, path, folder, title, size, mtime_ns, audio_key, duration, created_at, rating,"
@@ -496,10 +483,10 @@ class Library:
 
 
 class Watcher:
-    """Фоновый поток: следит за папками и подхватывает изменения, сделанные вне программы."""
+    """Фоновый поток: следит за папкой архива и подхватывает изменения, сделанные вне программы."""
 
-    def __init__(self, *sources: Callable[[], Any], interval: float = 1.5):
-        self._sources, self._interval = sources, interval
+    def __init__(self, sync: Callable[[], Any], interval: float = 1.5):
+        self._sync, self._interval = sync, interval
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="library-watcher", daemon=True)
 
@@ -513,14 +500,13 @@ class Watcher:
     def _run(self) -> None:
         last = ""
         while not self._stop.wait(self._interval):
-            for source in self._sources:
-                try:
-                    source()
-                    last = ""
-                except Exception as exc:  # noqa: BLE001 — слежение не должно умирать; одинаковые ошибки не повторяем
-                    if str(exc) != last:
-                        last = str(exc)
-                        logger.exception("Сбой синхронизации с диском")
+            try:
+                self._sync()
+                last = ""
+            except Exception as exc:  # noqa: BLE001 — слежение не должно умирать; одинаковые ошибки не повторяем
+                if str(exc) != last:
+                    last = str(exc)
+                    logger.exception("Сбой синхронизации с диском")
 
 
 def _open_index(path: Path) -> sqlite3.Connection:
@@ -565,7 +551,7 @@ def _track(row: sqlite3.Row, root: Path) -> dict[str, Any]:
         "rating": row["rating"],
         "external": not meta.get("params"),   # файл принесён извне: параметров генерации нет
         "pending": bool(row["dirty"]),        # метаданные ещё не дошли до файла
-        **{k: meta.get(k) for k in ("model", "lm_model", "bpm", "keyscale", "seed", "gen_seconds")},
+        **{k: meta.get(k) for k in ("model", "bpm", "keyscale", "seed", "gen_seconds")},
         **{k: meta.get(k) or "" for k in ("prompt", "caption", "lyrics")},
         "params": meta.get("params") or {},
     }
@@ -598,8 +584,5 @@ _instance: Library | None = None
 def get_library() -> Library:
     global _instance
     if _instance is None:
-        from . import migrate
-
-        migrate.run()
         _instance = Library(config.TRACKS_DIR, config.INDEX_FILE)
     return _instance

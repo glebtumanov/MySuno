@@ -2,7 +2,7 @@
 
 Под Linux доступны vLLM и Triton, поэтому Flash считает почти вдвое быстрее, чем под Windows. Окружение ставит
 setup.ps1 -FlashWsl; оно оставляет метку wsl.json рядом с моделью. Нет метки или WSL2 не запускается — движок
-берёт вариант для Windows (engine._load_flash).
+берёт вариант для Windows (engine._load).
 """
 from __future__ import annotations
 

@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import numpy as np  # noqa: E402
 
-from mysuno import config, flash  # noqa: E402
+from mysuno import flash  # noqa: E402
 
 EXIT_TIMEOUT = 25   # с на мирную выгрузку моделей; потом процессы завершаются принудительно
 

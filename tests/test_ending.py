@@ -1,12 +1,10 @@
 """Концовка песни: распознавание обрыва и плавное затухание; длительность как пожелание."""
 import json
-import tempfile
 import unittest
-from pathlib import Path
 
 import numpy as np
 
-from mysuno import audio, ending, flash, lyric_guide, presets
+from mysuno import ending, flash, lyric_guide, presets
 
 SR = 8000
 
@@ -61,16 +59,6 @@ class EndingTest(unittest.TestCase):
             out, info = ending.finish(data, SR)
             self.assertEqual((len(out), info["abrupt"]), (len(data), False))
 
-    def test_file_keeps_its_format(self):
-        import soundfile as sf
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "a.flac"
-            sf.write(path, tone(20), SR, subtype="PCM_16")
-            length, info = audio.finish_file(path, cut=True)
-            self.assertEqual((length, sf.info(str(path)).subtype), (20.0, "PCM_16"))
-            self.assertLess(np.abs(sf.read(path)[0][-10:]).max(), 1e-3)
-            self.assertGreater(info["fade"], 0)
-
 
 class DurationTest(unittest.TestCase):
     def test_wish_is_limited_by_the_lyrics(self):
@@ -89,13 +77,15 @@ class DurationTest(unittest.TestCase):
     def test_request_options(self):
         settings = {"max_duration": 300}
         about = flash.request_options({"duration": 90}, settings)
-        self.assertEqual(about, {"duration": 90.0, "max_duration": 300, "flexible": True, "abc": False})
+        self.assertEqual(about, {"duration": 90.0, "max_duration": 300, "flexible": True, "abc": False, "bpm": None,
+                                 "keyscale": None, "steps": None, "sampler": "midpoint"})
         self.assertIsNone(flash.request_options({"duration": 90, "duration_mode": "auto"}, settings)["duration"])
         self.assertFalse(flash.request_options({"duration": 90, "duration_mode": "exact"}, settings)["flexible"])
         full = flash.request_options({"flash_penalty": 1.3, "flash_window": 0, "flash_top_k": None, "timesignature": "3",
-                                      "flash_language": "ru", "flash_score": True}, settings)
+                                      "flash_language": "ru", "flash_score": True, "steps": 500, "keyscale": "Bb minor"}, settings)
         self.assertEqual(full["sampling"], {"music": {"penalty": 1.3, "window": 0}})
         self.assertEqual((full["timesignature"], full["language"], full["abc"]), ("3", "ru", True))
+        self.assertEqual((full["steps"], full["sampler"], full["keyscale"]), (flash.MAX_STEPS, "ab3", "B♭ minor"))
 
     @unittest.skipUnless(flash.installed(), "Flash не установлена")
     def test_upstream_accepts_every_option(self):
@@ -125,11 +115,9 @@ class VoiceTest(unittest.TestCase):
         self.assertEqual(presets.voice_tags("none", ["bass"]), "")
         self.assertEqual(presets.voice_tags("male", ["нет такого"]), "")
 
-    def test_caption_has_the_voice_and_its_own_limit(self):
-        caption, _ = presets.build_caption(["rock"], [], "male", "x, " * 400, voice=["hoarse"], limit=2000)
-        self.assertIn("male singer, hoarse raspy, x", caption)
-        self.assertGreater(len(caption), 1000)
-        self.assertLessEqual(len(presets.build_caption(["rock"], [], "male", "x, " * 400)[0]), presets.CAPTION_LIMIT)
+    def test_caption_has_the_voice(self):
+        self.assertEqual(presets.build_caption(["rock"], [], "male", "x", ["hoarse"], limit=2000),
+                         "rock, electric guitars, live drums, male vocals, male singer, hoarse raspy, x")
 
     def test_ids_are_unique(self):
         ids = [i[0] for g in presets.VOICES for i in g[3]]

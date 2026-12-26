@@ -1,4 +1,4 @@
-"""Концовки песен Flash со звуком: python scripts/flash_ending_lab.py [--songs grani,kolyb] [--seeds 1,2] [--tags none,outro]
+r"""Концовки песен со звуком: .venv\Scripts\python.exe scripts\flash_ending_lab.py [--songs grani,kolyb] [--seeds 1,2] [--tags none,outro]
 
 Модели сервера выгрузить! Песни из data/lab/flash_length/songs.json делаются так же, как в программе (длительность —
 пожелание), и измеряется: длина, оценка модели, оборван ли звук в конце и сколько слов последних строк прозвучало.

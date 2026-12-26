@@ -1,6 +1,6 @@
-"""Скорость Flash: текущий вариант (Windows, nano-vLLM без Triton) против прототипа в WSL2 (vLLM + Triton).
+r"""Скорость Flash в Windows (nano-vLLM без Triton) и в WSL2 (vLLM + Triton).
 
-  Windows:  vendor/ACE-Step-1.5/.venv/Scripts/python.exe scripts/flash_wsl_bench.py win
+  Windows:  .venv\Scripts\python.exe scripts\flash_wsl_bench.py win
   WSL2:     ~/mysuno-flash/.venv/bin/python scripts/flash_wsl_bench.py wsl [--compile] [--lm lm-int8|lm]
 
 Сервер остановить! Песни идут по одной, модели уже загружены и прогреты. Итог: data/lab/flash_wsl/<имя>.json и .flac.

@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-import contextlib
 import re
 import threading
 from functools import lru_cache
@@ -19,19 +18,6 @@ _lock = threading.Lock()
 _tokenizer = None
 _model = None
 _failed = False
-
-
-@contextlib.contextmanager
-def _float32_default():
-    """Временно возвращает глобальный default dtype в float32 (HF создаёт служебные тензоры в default dtype)."""
-    import torch
-
-    prev = torch.get_default_dtype()
-    torch.set_default_dtype(torch.float32)
-    try:
-        yield
-    finally:
-        torch.set_default_dtype(prev)
 
 
 def has_cyrillic(text: str) -> bool:
@@ -49,9 +35,7 @@ def _load() -> bool:
         from transformers import MarianMTModel, MarianTokenizer
 
         _tokenizer = MarianTokenizer.from_pretrained(MODEL_ID)
-        # ACE-Step на время загрузки DiT переключает глобальный default dtype на bfloat16 — переводчик всегда fp32
-        with _float32_default():
-            _model = MarianMTModel.from_pretrained(MODEL_ID, dtype=torch.float32).to("cpu").eval()
+        _model = MarianMTModel.from_pretrained(MODEL_ID, dtype=torch.float32).to("cpu").eval()
         logger.info("Переводчик ru→en загружен (CPU, потоков torch: {})", torch.get_num_threads())
         return True
     except Exception as exc:  # noqa: BLE001 — любой сбой = работаем без перевода
@@ -89,7 +73,7 @@ def _translate(text: str) -> tuple[str, bool]:
     import torch
 
     batch = _tokenizer([text], return_tensors="pt", truncation=True, max_length=256)
-    with torch.inference_mode(), _float32_default():
+    with torch.inference_mode():
         out = _model.generate(**batch, num_beams=4, max_new_tokens=MAX_OUT)
     done = _tokenizer.eos_token_id in out[0][1:].tolist()
     return _tokenizer.batch_decode(out, skip_special_tokens=True)[0].strip(), done

@@ -1,6 +1,6 @@
 """ACE Music V1 Flash: мост между движком MySuno и моделью, живущей в собственном окружении.
 
-Flash требует transformers 5 и torch ≥ 2.14, ACE-Step 1.5 — transformers 4, поэтому модели Flash работают в отдельных
+Flash требует transformers 5, а переводчик и оценщики сервера — transformers 4, поэтому модели Flash работают в отдельных
 процессах (Python из vendor/ACE-Music-V1-Flash/.venv). Здесь — только координатор апстрима (`acemusic.pipeline`):
 ему хватает numpy, и он импортируется прямо в процесс сервера.
 """
@@ -19,7 +19,7 @@ import numpy as np
 
 from . import config
 
-MODEL = "ace-music-v1-flash"     # значение настройки dit_model
+MODEL = "ace-music-v1-flash"     # под этим именем модель записывается в метаданные трека
 LM_NAME = "flash-2B"
 MAX_STEPS = 100                  # предел шагов DiT (по умолчанию 16, solver midpoint апстрима)
 AB3_FROM_STEPS = 31              # с этого числа шагов — solver ab3 (см. sampler)
@@ -45,7 +45,7 @@ def _import_path() -> str:
     """Делает код апстрима (`acemusic`) доступным для импорта."""
     root = str(config.FLASH_ROOT)
     if root not in sys.path:
-        sys.path.append(root)          # в конец: наши и ACE-Step модули важнее
+        sys.path.append(root)          # в конец: наши модули важнее
     return root
 
 
@@ -80,13 +80,18 @@ MUSIC_SAMPLING = {"flash_temperature": "temperature", "flash_top_p": "top_p", "f
 
 
 def request_options(req: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
-    """Параметры запроса MySuno, которые есть только у Flash, — под именами апстрима."""
+    """Параметры запроса MySuno под именами апстрима (кроме описания, текста и seed)."""
     mode = req.get("duration_mode") or "about"
+    steps = min(int(req["steps"]), MAX_STEPS) if req.get("steps") else None
     out: dict[str, Any] = {
         "duration": None if mode == "auto" else float(req.get("duration") or 60),
         "max_duration": min(MAX_SECONDS, settings.get("max_duration") or MAX_SECONDS),
         "flexible": mode != "exact",
         "abc": bool(req.get("flash_score")),
+        "bpm": req.get("bpm") or None,
+        "keyscale": key_name(req.get("keyscale") or ""),
+        "steps": steps,
+        "sampler": sampler(steps),
     }
     music = {name: req[key] for key, name in MUSIC_SAMPLING.items() if req.get(key) is not None}
     if music:
@@ -117,8 +122,8 @@ def fit_duration(wanted: float | None, natural: float, sung: bool) -> float:
 def apply_soft_duration(options: dict[str, Any], target: float, limit: float) -> None:
     """Модель видит в плане песни target, а оборвать её может только limit.
 
-    У апстрима заданная длительность — и число в плане, и жёсткий потолок музыкальных токенов. Потолок он берёт из duration, а в план пишет min(duration, max_duration) (acemusic/lm/stages.py,
-    run_stages), поэтому достаточно развести два поля. Менять их надо после validate_options: она их сравнивает.
+    У апстрима заданная длительность — и число в плане, и жёсткий потолок музыкальных токенов. Потолок он берёт из
+    duration, а в план пишет min(duration, max_duration) (acemusic/lm/stages.py, run_stages), поэтому достаточно развести два поля. Менять их надо после validate_options: она их сравнивает.
     """
     options["duration"], options["max_duration"] = max(float(limit), float(target)), float(target)
 
@@ -126,9 +131,9 @@ def apply_soft_duration(options: dict[str, Any], target: float, limit: float) ->
 class Flash:
     """Резидентные процессы моделей: LM и аудио (DiT + декодер)."""
 
-    def __init__(self, *, fast_lm: bool = True, low_vram: bool = False, loops: int = 2) -> None:
+    def __init__(self, *, low_vram: bool = True, loops: int = 2) -> None:
         if not installed():
-            raise RuntimeError("ACE Music V1 Flash не установлена: запустите setup.ps1 -Flash")
+            raise RuntimeError("ACE Music V1 Flash не установлена: запустите setup.ps1")
         _setup_environment(low_vram, loops)
         from acemusic.backend import add_model_arguments, worker_commands
         from acemusic.pipeline import Pipeline
@@ -137,10 +142,8 @@ class Flash:
         add_model_arguments(parser)
         args = parser.parse_args(["--models", str(MODELS), "--backend", "pytorch", "--lm-backend", "transformers",
                                   "--ar-python", str(PYTHON), "--audio-python", str(PYTHON)])
-        commands = worker_commands(args)
-        if fast_lm:
-            commands["lm"] = [str(PYTHON), str(Path(__file__).with_name("flash_lm.py")),
-                              "--checkpoint", str(MODELS / "lm"), "--bits", "16"]
+        commands = {**worker_commands(args), "lm": [str(PYTHON), str(Path(__file__).with_name("flash_lm.py")),
+                                                    "--checkpoint", str(MODELS / "lm"), "--bits", "16"]}
         self.pipeline = Pipeline(commands, config.DATA / "logs" / "flash", quiet=True)
 
     def wait_ready(self) -> None:
@@ -208,7 +211,6 @@ class Flash:
                                     "Flash не закончила песню"))
         result["audio"] = np.array(committed_pcm(session.pcm), dtype=np.float32)   # копия: файл сессии временный
         return result
-
 
     def _natural_seconds(self, checked: dict[str, Any], out_dir: Path, cancelled: threading.Event) -> float | None:
         """Длина песни в плане, который модель составила без подсказки. None — плана нет (отмена, сбой)."""

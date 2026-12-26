@@ -39,24 +39,18 @@ def build(*, track_id: str, created_at: float | None = None, rating: int = 0, du
 
 
 def facts(params: dict[str, Any]) -> dict[str, Any]:
-    """Главное о генерации: модели, жанры, фактические BPM и тональность, строка с шагами и сэмплером."""
+    """Главное о генерации: модель, жанры, фактические BPM и тональность, число шагов."""
     request, plan = _dict(params.get("request")), _dict(params.get("plan"))
     generation = _dict(params.get("generation"))
     ace, lm = _dict(generation.get("ace")), _dict(generation.get("lm_metadata"))
-    model = plan.get("dit") or _dict(generation.get("settings")).get("dit_model")
     labels = {i: label for i, label, _ in presets.GENRES}
     steps = ace.get("inference_steps") or request.get("steps")
-    sampler = ace.get("sampler_mode") or request.get("sampler")
-    summary = [f"шагов {steps}" if steps else "", str(sampler or ""),
-               f"guidance {ace['guidance_scale']}" if ace.get("guidance_scale") is not None else "",
-               "кавер" if request.get("task") == "cover" else ""]
     return {
-        "model": model,
-        "lm_model": plan.get("lm"),
+        "model": plan.get("dit"),
         "genres": [labels[g] for g in request.get("genres") or [] if g in labels],
-        "bpm": first_bpm(request.get("bpm"), ace.get("bpm"), ace.get("cot_bpm"), lm.get("bpm")),
-        "keyscale": first_key(request.get("keyscale"), ace.get("keyscale"), ace.get("cot_keyscale"), lm.get("keyscale")),
-        "summary": " · ".join(s for s in summary if s),
+        "bpm": first_bpm(request.get("bpm"), ace.get("bpm"), lm.get("bpm")),
+        "keyscale": first_key(request.get("keyscale"), ace.get("keyscale"), lm.get("keyscale")),
+        "summary": f"шагов {steps}" if steps else "",
     }
 
 

@@ -1,90 +1,84 @@
 """Описание песни в том виде, в каком его получает модель, и сколько места оно занимает.
 
-Пределы у моделей на итоговый английский текст, а не на набранный: к переводу добавляются теги жанров, настроения и голоса.
+Предел у модели на итоговый английский текст, а не на набранный: к переводу добавляются теги жанров, настроения и голоса.
 Поэтому и генерация, и счётчик в форме собирают описание одной функцией.
 """
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
 from functools import lru_cache
-from pathlib import Path
 from typing import Any
 
-from . import config, flash, presets, translate
+from . import flash, lyrics, presets, translate
 
-FLASH_CHARS = 2000    # Flash читает описание целиком: предел 4096 символов вместе с текстом песни, 512 токенов — у DiT
-
-
-@dataclass(frozen=True)
-class Encoder:
-    """Чем и в каком окружении модель превращает описание в токены."""
-    tokenizer: Path
-    tokens: int           # предел вместе с шаблоном; лишнее модель молча отбрасывает
-    chars: int
-    template: str         # шаблон модели с самыми длинными из обычных значений: место под них занято всегда
-    special: bool
-
-
-def _template(instruction: str) -> str:
-    return (f"# Instruction\n{instruction}\n\n# Caption\n{{}}\n\n# Metas\n- bpm: 120\n- timesignature: 4\n"
-            "- keyscale: F# minor\n- duration: 240 seconds\n<|endoftext|>\n")
-
-
-# acemusic/lm/conditions.py и backend/pytorch/dit.py (512); acestep/constants.py и handler/conditioning_text.py (256)
-FLASH = Encoder(flash.MODELS / "dit" / "tokenizer" / "tokenizer.json", 512, FLASH_CHARS,
-                _template("Generate audio semantic tokens based on the given conditions:"), False)
-ACE = Encoder(config.ACE_ROOT / "checkpoints" / "Qwen3-Embedding-0.6B" / "tokenizer.json", 256, presets.CAPTION_LIMIT,
-              _template("Fill the audio semantic mask based on the given conditions:"), True)
+MAX_CHARS = 2000      # из 4096 символов, которые модель принимает вместе с текстом песни
+MAX_TOKENS = 512      # предел DiT вместе с шаблоном (acemusic/backend/pytorch/dit.py); лишнее он молча отбрасывает
+TOKENIZER = flash.MODELS / "dit" / "tokenizer" / "tokenizer.json"
+# Шаблон из acemusic/lm/conditions.py с самыми длинными из обычных значений: место под них занято всегда
+_TEMPLATE = ("# Instruction\nGenerate audio semantic tokens based on the given conditions:\n\n# Caption\n{}\n\n# Metas\n"
+             "- bpm: 120\n- timesignature: 4\n- keyscale: F# minor\n- duration: 240 seconds\n<|endoftext|>\n")
 
 _lock = threading.Lock()
 
 
-@lru_cache(maxsize=2)
-def _tokenizer(path: Path):
+
+@lru_cache(maxsize=1)
+def _tokenizer():
     from tokenizers import Tokenizer
 
-    return Tokenizer.from_file(str(path))
+    return Tokenizer.from_file(str(TOKENIZER))
 
 
-def compose(req: dict[str, Any], settings: dict[str, Any], limit: int) -> tuple[str, str, str]:
-    """(описание для модели, исключённые жанры, перевод описания пользователя)."""
+def is_instrumental(req: dict[str, Any]) -> bool:
+    """Песня без слов: так выбрано в форме либо петь нечего."""
+    return (bool(req.get("instrumental")) or presets.is_instrumental(req.get("vocal") or "auto")
+            or not lyrics.has_words(req.get("lyrics") or ""))
+
+
+def compose(req: dict[str, Any], settings: dict[str, Any]) -> tuple[str, str]:
+    """(описание для модели, перевод описания пользователя)."""
+    english = _english(req, settings)
+    return _marked(_tags(req, english, MAX_CHARS), req), english
+
+
+def _english(req: dict[str, Any], settings: dict[str, Any]) -> str:
     prompt = (req.get("prompt") or "").strip()
-    english = translate.ru_to_en(prompt) if settings.get("translate", True) else prompt
-    caption, negative = presets.build_caption(
-        req.get("genres") or [], req.get("moods") or [], req.get("vocal") or "auto",
-        english, req.get("negative_genres") or [], req.get("voice") or [], limit=limit)
-    return caption, negative, english
+    return translate.ru_to_en(prompt) if settings.get("translate", True) else prompt
 
 
-def for_flash(caption: str, instrumental: bool) -> str:
-    """Flash узнаёт про инструментал только из описания, а пустого описания не принимает."""
+def _tags(req: dict[str, Any], english: str, limit: int) -> str:
+    vocal = "none" if is_instrumental(req) else req.get("vocal") or "auto"
+    return presets.build_caption(req.get("genres") or [], req.get("moods") or [], vocal, english, req.get("voice") or [],
+                                 limit=limit)
+
+
+def _marked(caption: str, req: dict[str, Any]) -> str:
+    """Модель узнаёт про инструментал только из описания, а пустого описания не принимает."""
+    if not is_instrumental(req):
+        return caption or "music"
     if not caption:
-        return "instrumental music" if instrumental else "music"
-    return caption + ", instrumental" if instrumental and "instrumental" not in caption.lower() else caption
+        return "instrumental music"
+    return caption if "instrumental" in caption.lower() else f"{caption}, instrumental"
 
 
-def measure(req: dict[str, Any], settings: dict[str, Any], *, is_flash: bool) -> dict[str, Any]:
+def measure(req: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
     """Сколько токенов и символов займёт описание, каков предел и что не поместится."""
-    enc = FLASH if is_flash else ACE
-    full, _, _ = compose(req, settings, limit=10**6)
-    chars = enc.chars
-    if is_flash:
-        chars = max(0, min(chars, flash.MAX_TEXT - len((req.get("lyrics") or "").strip())))
-    kept, _, _ = compose(req, settings, limit=chars)
-    lost = full[len(kept):].strip(" ,")
-    if is_flash and full:
-        full = for_flash(full, presets.is_instrumental(req.get("vocal") or "auto"))
+    english = _english(req, settings)
+    chars = max(0, min(MAX_CHARS, flash.MAX_TEXT - len((req.get("lyrics") or "").strip())))
+    full = _tags(req, english, 10**6)
+    lost = full[len(_tags(req, english, chars)):].strip(" ,")
+    if full:
+        full = _marked(full, req)
     out = {"caption": full, "chars": len(full), "chars_limit": chars, "tokens": None, "tokens_limit": None,
            "lost": lost}
     try:
         with _lock:
-            tok = _tokenizer(enc.tokenizer)
-            count = lambda text: len(tok.encode(text, add_special_tokens=enc.special).ids)  # noqa: E731
-            empty = count(enc.template.format(""))
-            out["tokens"] = max(0, count(enc.template.replace("{}", full)) - empty) if full else 0
-            out["tokens_limit"] = enc.tokens - empty
-            if out["tokens"] > out["tokens_limit"] and not out["lost"]:
+            tok = _tokenizer()
+            count = lambda text: len(tok.encode(text, add_special_tokens=False).ids)  # noqa: E731
+            empty = count(_TEMPLATE.format(""))
+            out["tokens"] = max(0, count(_TEMPLATE.replace("{}", full)) - empty) if full else 0
+            out["tokens_limit"] = MAX_TOKENS - empty
+            if out["tokens"] > out["tokens_limit"] and not lost:
                 ids = tok.encode(full, add_special_tokens=False).ids
                 out["lost"] = tok.decode(ids[out["tokens_limit"]:]).strip(" ,")
     except Exception:  # noqa: BLE001 — модель ещё не скачана: остаётся счёт символов

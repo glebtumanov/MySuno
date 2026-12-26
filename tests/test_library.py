@@ -1,8 +1,6 @@
-"""Архив на диске: метаданные внутри файлов, синхронизация с папками, переезд со старой базы (без GPU)."""
-import json
+"""Архив на диске: метаданные внутри файлов, синхронизация с папками (без GPU)."""
 import os
 import shutil
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,15 +10,15 @@ import numpy as np
 import soundfile as sf
 from starlette.requests import Request
 
-from mysuno import config, files, metadata, migrate, samples, streaming, tags
+from mysuno import files, metadata, streaming, tags
 from mysuno.library import ALL, Library
 
 RATE = 48000
 FORMATS = {".flac": ("FLAC", "PCM_16"), ".mp3": ("MP3", "MPEG_LAYER_III"), ".wav": ("WAV", "FLOAT"),
            ".ogg": ("OGG", "VORBIS"), ".opus": ("OGG", "OPUS"), ".aiff": ("AIFF", "PCM_16")}
-PARAMS = {"request": {"genres": ["rock"], "bpm": 120, "steps": 8, "folder": "Рок"},
-          "plan": {"dit": "acestep-v15-turbo", "lm": "acestep-5Hz-lm-1.7B"},
-          "generation": {"ace": {"inference_steps": 8, "guidance_scale": 7.0, "seed": 42, "cot_keyscale": "C# minor"}}}
+PARAMS = {"request": {"genres": ["rock"], "bpm": 120, "steps": 16, "folder": "Рок"},
+          "plan": {"dit": "ace-music-v1-flash", "lm": "flash-2B"},
+          "generation": {"ace": {"inference_steps": 16, "seed": 42, "keyscale": "C# minor"}}}
 
 
 def make_audio(path: Path, seed: int = 0, seconds: float = 1.0) -> Path:
@@ -68,7 +66,7 @@ class TagTests(Temp):
                 self.assertEqual(info.meta["params"], PARAMS)
                 self.assertEqual(info.meta["lyrics"], "[verse]\nСтрока раз\nСтрока два")
                 self.assertEqual((info.meta["model"], info.meta["bpm"], info.meta["keyscale"], info.meta["seed"]),
-                                 ("acestep-v15-turbo", 120, "C# minor", 42))
+                                 ("ace-music-v1-flash", 120, "C# minor", 42))
                 self.assertEqual((info.title, info.genre), ("Второе название", "Rock"))
                 self.assertIn("Строка раз", info.lyrics)
                 np.testing.assert_array_equal(before, sf.read(str(path))[0])
@@ -161,30 +159,13 @@ class LibraryTests(Temp):
         self.add("x", "Новая/Вложенная")
         self.assertEqual([f["path"] for f in self.lib.list_folders()["folders"]], ["Новая", "Новая/Вложенная"])
 
-    def test_model_filter(self):
-        flash = {**PARAMS, "plan": {"dit": "ace-music-v1-flash"}}
-        self.add("Турбо 1", "Рок")
-        self.add("Турбо 2")
-        self.lib.update_track(self.add("Флеш", "Рок", params=flash)["id"], rating=-1)
-        make_audio(self.root / "Свой.flac", seed=99)
-        self.lib.sync()
-        self.assertEqual(self.lib.list_folders()["models"], [{"id": "acestep-v15-turbo", "count": 2}, {"id": "", "count": 1},
-                                                             {"id": "ace-music-v1-flash", "count": 1}])
-        self.assertEqual([m["id"] for m in self.lib.list_folders("visible")["models"]], ["acestep-v15-turbo", ""])
-        self.assertEqual(self.titles(model="acestep-v15-turbo"), ["Турбо 1", "Турбо 2"])
-        self.assertEqual(self.titles("Рок", model="ace-music-v1-flash"), ["Флеш"])
-        self.assertEqual(self.titles(model=""), ["Свой"])
-        self.assertEqual(self.titles(model="' OR 1=1 --"), [])
-        counts = self.lib.list_folders(model="acestep-v15-turbo")
-        self.assertEqual((counts["total"], counts["unfiled"], counts["folders"][0]["count"]), (2, 1, 1))
-
     def test_everything_survives_index_loss(self):
         t = self.add("Песня", "Рок")
         self.lib.update_track(t["id"], rating=1)
         before = self.lib.get_track(t["id"])
         self.reopen()
         self.assertEqual(self.lib.get_track(t["id"]), before)
-        self.assertEqual((before["model"], before["seed"], before["params"]), ("acestep-v15-turbo", 42, PARAMS))
+        self.assertEqual((before["model"], before["seed"], before["params"]), ("ace-music-v1-flash", 42, PARAMS))
 
     def test_corrupt_index_is_rebuilt(self):
         t = self.add()
@@ -348,89 +329,6 @@ class LibraryTests(Temp):
         with mock.patch("mysuno.library.os.scandir", side_effect=OSError("диск отключён")):
             self.assertFalse(self.lib.sync())
         self.assertEqual(len(self.lib.list_tracks()), 1)
-
-
-class SampleTests(Temp):
-    def setUp(self):
-        super().setUp()
-        for target, value in ((samples, "SAMPLES_DIR"),):
-            p = mock.patch.object(target, value, self.dir)
-            p.start()
-            self.addCleanup(p.stop)
-        samples._cache.clear(), samples._found.clear()
-
-    def store(self, ext, seed=0):
-        src = make_audio(self.dir / "tmp" / f"s{ext}", seed)
-        samples.store("genre", "rock", src, make_meta(instrumental=True, language=None))
-
-    def test_store_rename_delete(self):
-        self.store(".mp3")
-        self.store(".flac", 1)   # другой формат заменяет прежний файл
-        self.assertEqual([p.name for p in (self.dir / "Жанры").iterdir()], ["Rock.flac"])
-        s = samples.list_samples()["genre-rock"]
-        self.assertEqual((s["dit"], s["title"], s["instrumental"], s["external"]), ("acestep-v15-turbo", "Rock", True, False))
-        (self.dir / "Жанры" / "Rock.flac").rename(self.dir / "Жанры" / "Мой рок.flac")
-        self.assertEqual(samples.list_samples()["genre-rock"]["title"], "Мой рок")   # узнан по записи внутри
-        (self.dir / "Жанры" / "Мой рок.flac").rename(self.dir / "Жанры" / "Metal.flac")
-        self.assertEqual(list(samples.list_samples()), ["genre-metal"])              # имя файла главнее
-        (self.dir / "Жанры" / "Metal.flac").unlink()
-        rev = samples.revision
-        self.assertEqual(samples.list_samples(), {})
-        self.assertGreater(samples.revision, rev)
-
-    def test_own_file(self):
-        make_audio(self.dir / "Настроение" / "грустное.wav")
-        self.assertTrue(samples.list_samples()["mood-sad"]["external"])
-
-
-class MigrationTests(Temp):
-    def test_everything_moves(self):
-        data, tracks, smp = self.dir / "data", self.dir / "tracks", self.dir / "samples"
-        for target, name, value in ((config, "TRACKS_DIR", tracks), (config, "UI_STATE_FILE", data / "ui_state.json"),
-                                    (samples, "SAMPLES_DIR", smp), (migrate, "BACKUP_DIR", data / "backup"),
-                                    (migrate, "OLD_DB", data / "library.db"), (migrate, "OLD_TRACKS", data / "tracks"),
-                                    (migrate, "OLD_SAMPLES", data / "samples")):
-            p = mock.patch.object(target, name, value)
-            p.start()
-            self.addCleanup(p.stop)
-        samples._cache.clear(), samples._found.clear()
-        old = [make_audio(data / "tracks" / f"{i}{e}", i) for i, e in enumerate((".flac", ".mp3", ".flac"))]
-        make_audio(data / "tracks" / "orphan.flac", 9)
-        audio = [sf.read(str(p))[0] for p in old]
-        conn = sqlite3.connect(data / "library.db")
-        conn.executescript("CREATE TABLE folders(id INTEGER, name TEXT, created_at REAL);"
-                           "CREATE TABLE tracks(id TEXT, title TEXT, folder_id INTEGER, filename TEXT, fmt TEXT, duration REAL, seed INTEGER,"
-                           "gen_seconds REAL, prompt TEXT, caption TEXT, lyrics TEXT, params TEXT, created_at REAL, rating INTEGER)")
-        conn.execute("INSERT INTO folders VALUES (3, 'Мои: песни', 0)")
-        params = json.dumps({**PARAMS, "request": {"genres": ["rock"], "folder_id": 3}})
-        for i, p in enumerate(old):
-            conn.execute("INSERT INTO tracks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                         (f"{i:016x}", "Кавер: x", 3 if i < 2 else None, p.name, p.suffix[1:], 1.0, i, 5.0, "п", "c", "л", params, 1.7e9 + i, i - 1))
-        conn.commit()
-        conn.close()
-        (data / "ui_state.json").write_text(json.dumps({"create": {"folder_id": 3}, "cover": {"folder_id": None}}))
-        make_audio(data / "samples" / "genre-rock-1.mp3", 5)
-        entry = {"kind": "genre", "id": "rock", "filename": "genre-rock-1.mp3", "created_at": 1.7e9, "dit": "acestep-v15-turbo",
-                 "duration": 1.0, "seed": 7, "bpm": 150, "keyscale": "B minor", "instrumental": True, "language": None}
-        (data / "samples" / "index.json").write_text(json.dumps({"genre-rock": entry}))
-
-        migrate.run()
-        migrate.run()   # повторный запуск ничего не делает
-
-        lib = Library(tracks, self.dir / "index.db")
-        self.addCleanup(lib.close)
-        got = lib.list_tracks()
-        self.assertEqual([(t["title"], t["folder"], t["rating"], t["seed"]) for t in got],
-                         [("Кавер – x", "", 1, 2), ("Кавер – x 1", "Мои – песни", 0, 1), ("Кавер – x", "Мои – песни", -1, 0)])
-        self.assertEqual(got[1]["params"]["request"]["folder"], "Мои – песни")
-        for t, a in zip(reversed(got), audio):
-            np.testing.assert_array_equal(sf.read(t["location"])[0], a)
-        self.assertEqual(json.loads((data / "ui_state.json").read_text("utf-8")),
-                         {"create": {"folder": "Мои – песни"}, "cover": {"folder": ""}})
-        s = samples.list_samples()["genre-rock"]
-        self.assertEqual((s["seed"], s["bpm"], s["dit"], s["created_at"]), (7, 150, "acestep-v15-turbo", 1.7e9))
-        self.assertEqual(sorted(p.relative_to(data).as_posix() for p in data.rglob("*") if p.is_file()),
-                         ["backup/library.db", "backup/samples-index.json", "backup/tracks-without-record/orphan.flac", "ui_state.json"])
 
 
 if __name__ == "__main__":

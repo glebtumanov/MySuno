@@ -48,6 +48,11 @@ class LyricsTests(unittest.TestCase):
         _, warns = lyrics.normalize("[Verse]\nЯ иду по длинной-длинной дороге в далёкие незнакомые страны мечты")
         self.assertTrue(any("слишком длинная" in w for w in warns))
 
+    def test_has_words(self):
+        for text, sung in (("", False), ("[Intro]\n\n[Guitar Solo]", False), ("[Verse]\nслова", True), ("[Verse] слова", True),
+                           ("(о-о-о)", True), ("...\n[Outro]", False)):
+            self.assertEqual(lyrics.has_words(text), sung, text)
+
     def test_syllable_count(self):
         self.assertEqual(lyrics.count_syllables("Дождь стучит по крыше"), 6)   # дождь·стучит(2)·по·крыше(2)
 

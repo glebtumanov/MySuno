@@ -1,75 +1,55 @@
-"""Сквозной тест по HTTP (сервер должен быть запущен): python scripts/api_e2e.py [--seconds 30]
+r"""Сквозной тест по HTTP (сервер запущен): .venv\Scripts\python.exe scripts\api_e2e.py [--seconds 30]
 
-Создаёт задачи через /api/generate, ждёт результат, проверяет аудио (в т.ч. Range) и печатает тайминги.
+Создаёт две песни через /api/generate, ждёт результат, проверяет звук (в том числе Range) и печатает время по этапам.
+Треки остаются во вкладке «Треки».
 """
 import argparse
-import json
 import sys
 import time
-import urllib.request
 
-BASE = "http://127.0.0.1:8000"
-
-
-def call(path, method="GET", body=None, headers=None):
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(BASE + path, data=data, method=method,
-                                 headers={"Content-Type": "application/json", **(headers or {})})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        raw = r.read()
-        return r, (json.loads(raw) if r.headers.get_content_type() == "application/json" else raw)
+from http_api import SONG, VERSE_CHORUS, call, request, wait_job
 
 
-def run_job(body, label):
-    t0 = time.time()
-    _, job = call("/api/generate", "POST", body)
-    last = ""
-    while True:
-        _, data = call("/api/jobs")
-        j = next(x for x in data["jobs"] if x["id"] == job["id"])
-        line = f"[{j['status']:8}] {j['progress'] * 100:5.1f}%  {j['stage']}"
+def run_job(body: dict, label: str) -> dict:
+    started, last = time.time(), ""
+
+    def show(job: dict) -> None:
+        nonlocal last
+        line = f"[{job['status']:8}] {job['progress'] * 100:5.1f}%  {job['stage']}"
         if line != last:
-            print(f"  {time.time() - t0:6.1f}s {line}")
+            print(f"  {time.time() - started:6.1f}s {line}", flush=True)
             last = line
-        if j["status"] in ("done", "error", "cancelled"):
-            break
-        time.sleep(1)
-    print(f"{label}: {j['status']} за {time.time() - t0:.1f} с")
-    if j["status"] != "done":
-        print("  ошибка:", j["error"])
-        sys.exit(1)
-    return j
+
+    job = wait_job(call("/api/generate", "POST", body)["id"], on_update=show)
+    print(f"{label}: {job['status']} за {time.time() - started:.1f} с")
+    if job["status"] != "done":
+        sys.exit(f"  ошибка: {job['error']}")
+    return job
 
 
-def main():
+def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=int, default=30)
-    ap.add_argument("--no-lm", action="store_true", help="LM-планирование выключено (thinking=false)")
     args = ap.parse_args()
 
-    body = {
-        "title": "E2E тест",
-        "prompt": "грустная лирическая песня про осенний дождь, пианино и струнные",
-        "genres": ["pop", "ballad"], "moods": ["sad"], "negative_genres": ["metal"],
-        "vocal": "female",
-        "lyrics": "[verse]\nДождь стучит по крыше,\nТихо город спит.\nЯ тебя услышу,\nСердце говорит.\n\n[chorus]\nОсень, осень, осень,\nТы со мной одна.\nПусть идут дожди,\nНе нужна весна.",
-        "duration": args.seconds, "temperature": 0.85, "batch": 1, "thinking": not args.no_lm,
-    }
-    print("== 1-я генерация (с загрузкой моделей) ==")
-    j1 = run_job(body, "1")
-    print("== 2-я генерация (модели уже в памяти) ==")
-    j2 = run_job({**body, "title": "E2E тест 2"}, "2")
+    body = {**SONG, "title": "E2E тест", "prompt": "грустная лирическая песня про осенний дождь, пианино и струнные",
+            "moods": ["sad"], "lyrics": VERSE_CHORUS, "duration": args.seconds}
+    print("== 1-я генерация (с загрузкой модели, если она ещё не в памяти) ==")
+    first = run_job(body, "1")
+    print("== 2-я генерация (модель уже в памяти) ==")
+    second = run_job({**body, "title": "E2E тест 2"}, "2")
 
-    for tid in j1["track_ids"] + j2["track_ids"]:
-        r, raw = call(f"/api/tracks/{tid}/audio")
-        print(f"аудио {tid}: {len(raw) / 1024:.0f} КБ, {r.headers.get_content_type()}, Accept-Ranges={r.headers.get('Accept-Ranges')}")
-        r2, part = call(f"/api/tracks/{tid}/audio", headers={"Range": "bytes=0-1023"})
-        print(f"  Range 0-1023 → HTTP {r2.status}, {len(part)} байт, Content-Range={r2.headers.get('Content-Range')}")
-        _, tr = call("/api/tracks")
-        t = next(x for x in tr["tracks"] if x["id"] == tid)
-        print(f"  '{t['title']}' {t['duration']} с, caption: {t['caption']}")
-    _, info = call("/api/info")
-    print("движок:", info["engine"])
+    tracks = {t["id"]: t for t in call("/api/tracks")["tracks"]}
+    for track_id in first["track_ids"] + second["track_ids"]:
+        path, track = f"/api/tracks/{track_id}/audio", tracks[track_id]
+        whole, audio = request(path)
+        print(f"'{track['title']}' {track['duration']} с, описание: {track['caption']}")
+        print(f"  звук: {len(audio) / 1024:.0f} КБ, {whole.headers.get_content_type()}, Accept-Ranges={whole.headers.get('Accept-Ranges')}")
+        part, chunk = request(path, headers={"Range": "bytes=0-1023"})
+        print(f"  Range 0-1023 → HTTP {part.status}, {len(chunk)} байт, Content-Range={part.headers.get('Content-Range')}")
+        if part.status != 206 or len(chunk) != 1024:
+            sys.exit("  ошибка: сервер не отдаёт звук по частям")
+    print("движок:", call("/api/info")["engine"])
 
 
 if __name__ == "__main__":

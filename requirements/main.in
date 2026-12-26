@@ -1,32 +1,22 @@
-# Прямые зависимости окружения ACE-Step 1.5 (vendor/ACE-Step-1.5/.venv). Точные версии — в main.lock
+# Прямые зависимости окружения MySuno (.venv). Точные версии — в main.lock
 torch==2.14.1+cu130
 torchaudio==2.11.0+cu130
-torchvision==0.29.1+cu130
-torchao>=0.16,<0.17   # INT8
-transformers>=4.51.0,<4.58.0
-diffusers>=0.37.0
-matplotlib>=3.7.5
-scipy>=1.10.1
+numpy
+scipy
 soundfile>=0.13.1
-loguru>=0.7.3
-einops>=0.8.1
-accelerate>=1.12.0
+# Сервер
 fastapi>=0.110.0
-diskcache
 uvicorn[standard]>=0.27.0
-python-multipart>=0.0.18
-numba>=0.63.1
-vector-quantize-pytorch>=1.27.15
-toml
-peft>=0.18.0
-typer-slim>=0.21.1
-pytorch-wavelets>=1.3.0
-pywavelets>=1.9.0
-# MySuno: переводчик, скачивание весов, оценка качества
+pydantic>=2
+psutil
+loguru>=0.7.3
+mutagen>=1.47   # метаданные внутри аудиофайлов (лицензия GPL-2.0-or-later)
+pyyaml>=6.0   # нужен координатору Flash (acemusic), он работает в процессе сервера
+# Переводчик, счётчик токенов, скачивание весов, оценка качества
+transformers>=4.51.0,<4.58.0
+tokenizers
 sentencepiece
 sacremoses
+huggingface_hub
 hf_xet
 audiobox_aesthetics
-rich
-submitit
-mutagen>=1.47   # метаданные внутри аудиофайлов (лицензия GPL-2.0-or-later)

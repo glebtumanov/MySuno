@@ -1,4 +1,4 @@
-"""Слушается ли Flash регистра голоса: python scripts/flash_voice_lab.py [--seeds 1,2,3] [--ways old,caption,tags,both,oldtags]
+r"""Слушается ли модель регистра голоса: .venv\Scripts\python.exe scripts\flash_voice_lab.py [--seeds 1,2,3] [--ways old,caption,tags,both,oldtags]
 
 Модели сервера выгрузить! Одна и та же песня поётся без сопровождения (иначе высоту голоса не измерить) с разными
 указаниями регистра; измеряется медиана основного тона голоса, Гц. Мужской бас ~80–130, баритон ~110–175, тенор ~150–260.

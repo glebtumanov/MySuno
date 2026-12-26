@@ -1,4 +1,4 @@
-"""Чем и когда заканчивается песня Flash: только языковая модель, пачками, без рендера звука.
+"""Чем и когда заканчивается песня: только языковая модель, пачками, без рендера звука.
 
   1. список песен (Windows):  data/lab/flash_length/songs.json — {"имя": {"caption", "lyrics", "durations": [с, …]}}
   2. прогон (WSL2):           ~/mysuno-flash/.venv/bin/python scripts/flash_length_lab.py [--seeds 1,2,3] [--out имя]

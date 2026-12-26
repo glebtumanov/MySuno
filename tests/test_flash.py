@@ -1,4 +1,4 @@
-"""ACE Music V1 Flash: выбор плана, маршрутизация и вспомогательные функции (без GPU и без весов)."""
+"""ACE Music V1 Flash: план загрузки, настройки, генерация и вспомогательные функции (без GPU и без весов)."""
 import json
 import os
 import subprocess
@@ -11,51 +11,61 @@ from unittest import mock
 
 import numpy as np
 
-from mysuno import audio, config, engine, flash, flash_lm, flash_wsl
+from mysuno import config, engine, flash, flash_lm, flash_wsl
+
+
+def cuda(present=True):
+    return mock.patch.object(engine, "hardware", return_value={"cuda": present})
 
 
 class PlanTest(unittest.TestCase):
-    def settings(self, **over):
-        return {**config.DEFAULT_SETTINGS, "dit_model": flash.MODEL, "device": "cuda", "flash_engine": "windows", **over}
+    def plan(self, safe=False, **over):
+        with cuda():
+            return engine.resolve_plan({**config.DEFAULT_SETTINGS, "flash_engine": "windows", **over}, safe=safe)
 
     def test_plan(self):
-        with mock.patch("torch.cuda.is_available", return_value=True):
-            plan = engine.resolve_plan(self.settings(fast_lm=True))
-            self.assertEqual((plan["dit"], plan["backend"], plan["offload"]), (flash.MODEL, "cuda-graph", True))
-            self.assertFalse(engine.resolve_plan(self.settings(offload="off"))["offload"])
-            self.assertTrue(engine.resolve_plan(self.settings(offload="off"), safe=True)["offload"])
-            self.assertEqual(engine.resolve_plan(self.settings(fast_lm=False))["backend"], "transformers")
+        plan = self.plan()
+        self.assertEqual((plan["dit"], plan["backend"], plan["offload"], plan["flash_loops"]), (flash.MODEL, "cuda-graph", True, 2))
+        self.assertFalse(self.plan(offload="off")["offload"])
+        self.assertTrue(self.plan(offload="off", safe=True)["offload"])
+        self.assertEqual(self.plan(flash_loops=3)["flash_loops"], 3)   # другой план — перезапуск процессов модели
 
-    def test_loops_are_part_of_the_plan(self):
-        """Другое число проходов — другой план, то есть перезапуск процессов Flash."""
-        with mock.patch("torch.cuda.is_available", return_value=True):
-            self.assertEqual(engine.resolve_plan(self.settings())["flash_loops"], 2)
-            self.assertEqual(engine.resolve_plan(self.settings(flash_loops=3))["flash_loops"], 3)
-            self.assertNotIn("flash_loops", engine.resolve_plan(self.settings(dit_model="acestep-v15-turbo")))
+    def test_cpu_is_refused(self):
+        with cuda(False), self.assertRaises(engine.EngineError):
+            engine.resolve_plan(config.DEFAULT_SETTINGS)
 
     def test_loops_reach_the_worker(self):
         with mock.patch.dict(os.environ), mock.patch.object(sys, "path", list(sys.path)):
             flash._setup_environment(True, 3)
             self.assertEqual(os.environ["ACEMUSIC_LOOP_DEPTH"], "3")
 
-    def test_loops_setting_is_validated(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(config, "SETTINGS_FILE", Path(tmp) / "s.json"):
-            self.assertEqual(config.update_settings({"flash_loops": "3"})["flash_loops"], 3)
-            for bad in (0, 4, "много"):
-                with self.assertRaises(ValueError):
-                    config.update_settings({"flash_loops": bad})
-            self.assertEqual(config.load_settings()["flash_loops"], 3)
-
-    def test_cpu_is_refused(self):
-        with self.assertRaises(engine.EngineError):
-            engine.resolve_plan(self.settings(device="cpu"))
-
     def test_missing_install_names_the_command(self):
-        with mock.patch.object(flash, "installed", return_value=False), self.assertRaisesRegex(engine.EngineError, "-Flash"):
-            engine.AceEngine()._download({"dit": flash.MODEL}, lambda *_: None)
+        with mock.patch.object(flash, "installed", return_value=False), self.assertRaisesRegex(engine.EngineError, "setup.ps1"):
+            engine.Engine()._load(self.plan(), lambda *_: None)
 
-    def test_setting_is_accepted(self):
-        self.assertIn(flash.MODEL, config.DIT_MODELS)
+
+class SettingsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.file = Path(tmp.name) / "s.json"
+        patch = mock.patch.object(config, "SETTINGS_FILE", self.file)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_values_are_validated(self):
+        self.assertEqual(config.update_settings({"flash_loops": "3", "max_duration": 9999, "лишнее": 1})["flash_loops"], 3)
+        for bad in ({"flash_loops": 0}, {"flash_loops": "много"}, {"offload": "auto"}, {"audio_format": "ogg"}):
+            with self.assertRaises(ValueError):
+                config.update_settings(bad)
+        self.assertEqual(config.load_settings(), {**config.DEFAULT_SETTINGS, "flash_loops": 3, "max_duration": 600})
+
+    def test_file_of_previous_version(self):
+        self.file.write_text(json.dumps({"dit_model": "acestep-v15-turbo", "device": "cpu", "offload": "auto", "audio_format": "mp3"}), "utf-8")
+        self.assertEqual(config.load_settings(), {**config.DEFAULT_SETTINGS, "audio_format": "mp3"})
+        for broken in ("", "[1]", "{"):
+            self.file.write_text(broken, "utf-8")
+            self.assertEqual(config.load_settings(), config.DEFAULT_SETTINGS)
 
 
 # Подмена процесса в WSL2: говорит по тому же протоколу. Описание песни задаёт поведение.
@@ -126,33 +136,31 @@ class WslTest(unittest.TestCase):
             self.host("raise SystemExit('нет CUDA')").wait_ready()
 
     def test_plan_follows_setting_and_marker(self):
-        settings = {**config.DEFAULT_SETTINGS, "dit_model": flash.MODEL, "device": "cuda"}
-        with mock.patch("torch.cuda.is_available", return_value=True), \
-                mock.patch.object(flash_wsl.shutil, "which", return_value="wsl.exe"):
+        settings = config.DEFAULT_SETTINGS
+        with cuda(), mock.patch.object(flash_wsl.shutil, "which", return_value="wsl.exe"):
             self.assertEqual(engine.resolve_plan(settings)["backend"], "vllm")
             self.assertEqual(engine.resolve_plan({**settings, "flash_engine": "windows"})["flash_engine"], "windows")
             flash_wsl.MARKER.write_text("испорчено", "utf-8")
             self.assertEqual(engine.resolve_plan(settings)["flash_engine"], "windows")
 
     def test_failed_start_falls_back_to_windows(self):
-        eng = engine.AceEngine()
-        plan = {"flash_engine": "wsl", "offload": True, "flash_loops": 2, "fast_lm": True, "backend": "vllm"}
+        plan = {"flash_engine": "wsl", "offload": True, "flash_loops": 2, "backend": "vllm"}
         with mock.patch.object(flash_wsl, "FlashWsl", side_effect=flash_wsl.HostDied("нет CUDA")), \
-                mock.patch.object(flash, "Flash") as windows:
-            eng._load_flash(plan, lambda *_: None)
-        windows.assert_called_once_with(fast_lm=True, low_vram=True, loops=2)
+                mock.patch.object(flash, "installed", return_value=True), mock.patch.object(flash, "Flash") as windows:
+            engine.Engine()._load(plan, lambda *_: None)
+        windows.assert_called_once_with(low_vram=True, loops=2)
         self.assertEqual((plan["flash_engine"], plan["backend"], plan["flash_note"]), ("windows", "cuda-graph", "нет CUDA"))
 
     def test_dead_host_repeats_the_song_but_not_after_cancel(self):
-        eng = engine.AceEngine()
-        with mock.patch.object(eng, "_dispatch", side_effect=[flash_wsl.HostDied("x"), {"tracks": []}]) as run:
+        eng = engine.Engine()
+        with mock.patch.object(eng, "_generate", side_effect=[flash_wsl.HostDied("x"), {"tracks": []}]) as run:
             self.assertEqual(eng.generate({}, {}, lambda *_: None, self.tmp), {"tracks": []})
             self.assertEqual(run.call_count, 2)
 
         def cancelled(*_, **__):
             eng.request_cancel()
             raise flash_wsl.HostDied("x")
-        with mock.patch.object(eng, "_dispatch", side_effect=cancelled) as run, self.assertRaises(engine.Cancelled):
+        with mock.patch.object(eng, "_generate", side_effect=cancelled) as run, self.assertRaises(engine.Cancelled):
             eng.generate({}, {}, lambda *_: None, self.tmp)
         self.assertEqual(run.call_count, 1)
 
@@ -164,26 +172,66 @@ class LinuxPathTest(unittest.TestCase):
             flash_wsl.linux_path("\\\\server\\share")
 
 
-class DispatchTest(unittest.TestCase):
-    def dispatch(self, req, dit):
-        eng = engine.AceEngine()
-        with mock.patch.object(eng, "_generate_cover") as cover, mock.patch.object(eng, "_generate_flash") as fl, \
-                mock.patch.object(eng, "_generate") as ace:
-            eng._dispatch(req, {"dit_model": dit}, lambda *_: None, Path("."), False)
-        return cover, fl, ace
+class FakeFlash:
+    """Вместо модели: отдаёт заготовленные песни и запоминает, о чём её просили."""
 
-    def test_song_goes_to_flash(self):
-        cover, fl, ace = self.dispatch({}, flash.MODEL)
-        self.assertTrue(fl.called and not cover.called and not ace.called)
+    def __init__(self, *sounds):
+        self.sounds, self.asked = list(sounds), []
 
-    def test_cover_falls_back_to_ace_step(self):
-        cover, fl, _ = self.dispatch({"task": "cover"}, flash.MODEL)
-        self.assertFalse(fl.called)
-        self.assertEqual(cover.call_args.args[1]["dit_model"], engine.COVER_FALLBACK)
+    def generate(self, options, out_dir, *, cancelled, progress):
+        self.asked.append(options)
+        audio = self.sounds.pop(0) if len(self.sounds) > 1 else self.sounds[0]
+        return {"audio": audio, "metadata": {"bpm": 100, "duration": 5}, "options": dict(options), "cut": False, "natural": 5.0}
 
-    def test_ace_step_is_untouched(self):
-        cover, fl, ace = self.dispatch({}, "acestep-v15-turbo")
-        self.assertTrue(ace.called and not fl.called and not cover.called)
+    def close(self):
+        pass
+
+
+def tone(seconds=5):
+    t = np.arange(48000 * seconds) / 48000
+    fade = np.clip((seconds - t) / 2, 0, 1)
+    return np.stack([0.2 * fade * np.sin(2 * np.pi * f * t) for f in (220, 330)], axis=1).astype(np.float32)
+
+
+class GenerateTest(unittest.TestCase):
+    def run_song(self, model, **req):
+        eng = engine.Engine()
+        eng.flash, eng.plan = model, {"flash_loops": 2, "flash_engine": "windows"}
+        settings = {**config.DEFAULT_SETTINGS, "translate": False}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(eng, "ensure_loaded"), \
+                mock.patch.object(flash, "save", side_effect=lambda audio, path: path.write_bytes(b"x")):
+            return eng.generate({"prompt": "rain", **req}, settings, lambda *_: None, Path(tmp) / "job")
+
+    def test_variants_have_consecutive_seeds(self):
+        model = FakeFlash(tone())
+        result = self.run_song(model, batch=3, seed=2**32 - 1, format="wav")
+        self.assertEqual([t["seed"] for t in result["tracks"]], [2**32 - 1, 0, 1])
+        self.assertTrue(all(t["path"].endswith(".wav") for t in result["tracks"]))
+        self.assertEqual((model.asked[0]["lyrics"], model.asked[0]["caption"]), ("[Instrumental]", "rain, instrumental"))
+        self.assertEqual(result["tracks"][0]["generation"]["ace"]["duration_natural"], 5.0)
+        json.dumps(result)
+
+    def test_noise_is_rendered_again_with_the_new_seed(self):
+        noise = np.random.default_rng(0).normal(0, .2, (48000 * 5, 2)).astype(np.float32)
+        model = FakeFlash(noise, tone())
+        result = self.run_song(model)
+        self.assertEqual((len(model.asked), result["stages"]["noise_retries"]), (2, 1))
+        self.assertEqual(result["tracks"][0]["seed"], model.asked[1]["seed"])
+        for req in ({"seed": 5}, {"batch": 2}, {"guard": False}):   # выбранный seed и пакет не трогаем
+            self.assertEqual(self.run_song(FakeFlash(noise), **req)["stages"]["noise_retries"], 0)
+
+    def test_out_of_memory_is_repeated_once_in_safe_mode(self):
+        eng = engine.Engine()
+        with mock.patch.object(eng, "_generate", side_effect=[RuntimeError("CUDA out of memory"), {"tracks": []}]):
+            self.assertEqual(eng.generate({}, {}, lambda *_: None, Path(".")), {"tracks": []})
+        self.assertTrue(eng._safe_mode)
+
+    def test_ranking_keeps_the_best(self):
+        scores = iter([{"CE": c, "PQ": 7, "CE_p10": 6, "noise_ratio": 0, "static": 0} for c in (6, 8, 7)])
+        with mock.patch.object(engine.quality, "score_file", side_effect=lambda *_, **__: next(scores)), \
+                mock.patch.object(engine.quality, "clap_similarity", return_value=.5):
+            result = self.run_song(FakeFlash(tone()), batch=3, seed=10, rank=True)
+        self.assertEqual([(t["seed"], t["score"]["rank"]) for t in result["tracks"]], [(11, 1)])
 
 
 class HelpersTest(unittest.TestCase):
@@ -213,22 +261,6 @@ class HelpersTest(unittest.TestCase):
             self.assertGreaterEqual(length, min(position + 4, 24576))
             self.assertLessEqual(length, 24576)
             self.assertLess(length - position - 4, flash_lm.VISIBLE_STEP)
-
-
-class SoundfileTest(unittest.TestCase):
-    def test_roundtrip_keeps_format(self):
-        import soundfile as sf
-        import torch
-
-        x = torch.from_numpy(np.random.default_rng(0).uniform(-0.5, 0.5, (2, 4800)).astype(np.float32))
-        with tempfile.TemporaryDirectory() as tmp:
-            for name, subtype in (("a.flac", "PCM_16"), ("a.wav", "FLOAT")):
-                path = Path(tmp) / name
-                audio._torchaudio_save(path, x, 48000, channels_first=True, backend="soundfile")
-                self.assertEqual(sf.info(str(path)).subtype, subtype)
-                back, sr = audio._torchaudio_load(path)
-                self.assertEqual((sr, tuple(back.shape)), (48000, (2, 4800)))
-                self.assertLess(float((back - x).abs().max()), 1e-4)
 
 
 if __name__ == "__main__":

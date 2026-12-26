@@ -1,4 +1,4 @@
-"""Солвер и число шагов DiT у Flash: python scripts/flash_solver_lab.py [--prompts pop_f,jazz] [--duration 30]
+r"""Солвер и число шагов DiT: .venv\Scripts\python.exe scripts\flash_solver_lab.py [--prompts pop_f,jazz] [--duration 30]
 
 Сервер остановить! LM сочиняет песню один раз, а DiT рендерит одни и те же токены из одного и того же шума разными
 способами, поэтому варианты отличаются только солвером. Точность — расхождение с почти точным решением (midpoint, 100
@@ -14,15 +14,42 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import numpy as np  # noqa: E402
 import soundfile as sf  # noqa: E402
 
 from mysuno import config, flash, presets, translate  # noqa: E402
-from quality_lab import PROMPTS  # noqa: E402
 
 OUT = config.DATA / "lab" / "flash_solver"
+LY_POP = """[Verse 1]
+Осень стучится в окно
+Тихо, как старый друг
+Город укрыт серым сном
+Дождь рисует круг
+
+[Chorus]
+Я помню твои глаза
+Тёплые, как свет
+Пусть уходит осень прочь
+Только твой след"""
+LY_ROCK = """[Verse 1]
+Дорога летит вперёд
+Ветер в лицо стучит
+Мотор поёт свою песню
+Сердце в груди горит
+
+[Chorus]
+Мы не вернёмся назад
+Небо над нами огонь
+Мы выбираем свободу
+Громче, громче, вперёд"""
+PROMPTS = {
+    "pop_f": dict(genres=["pop", "ballad"], vocal="female", prompt="лирическая песня про осенний дождь, пианино и струнные", lyrics=LY_POP),
+    "rock_m": dict(genres=["rock"], vocal="male", prompt="энергичная песня про дорогу и свободу, гитарный драйв", lyrics=LY_ROCK),
+    "jazz": dict(genres=["jazz"], vocal="none", prompt="вечерний джаз, фортепиано, контрабас, щёточные барабаны"),
+    "techno": dict(genres=["techno"], vocal="none", prompt="гипнотический клубный трек, глубокий бас, плавное нарастание"),
+    "cine": dict(genres=["cinematic"], vocal="none", prompt="эпическая оркестровая тема, струнные и медные, нарастающее напряжение"),
+}
 REFERENCE = "mid100"
 # имя → (солвер, шаги, сдвиг seed)
 VARIANTS = {
@@ -66,7 +93,7 @@ def main() -> None:
         fl.wait_ready()
         for name in args.prompts.split(","):
             p = PROMPTS[name]
-            caption, _ = presets.build_caption(p["genres"], p.get("moods") or [], p["vocal"], translate.ru_to_en(p["prompt"]), [])
+            caption = presets.build_caption(p["genres"], [], p["vocal"], translate.ru_to_en(p["prompt"]), limit=flash.MAX_TEXT)
             work = tmp / name
             work.mkdir(parents=True, exist_ok=True)
             session = Session(work, validate_options({

@@ -1,4 +1,4 @@
-"""Словарь жанров, настроений и типов вокала: русская подпись → английские теги для ACE-Step."""
+"""Словарь жанров, настроений и типов вокала: русская подпись → английские теги."""
 from __future__ import annotations
 
 from . import lyric_guide
@@ -72,26 +72,6 @@ GENRE_ALIASES: dict[str, str] = {
     "techno": "техно", "trance": "транс", "dnb": "драм-н-бейс", "dubstep": "дабстеп", "synthwave": "синтвейв", "newwave": "нью-вейв новая волна",
     "lofi": "лоу-фай", "ambient": "эмбиент", "country": "кантри", "folk": "фолк", "reggae": "регги",
     "latin": "латино", "bossa": "босса-нова", "disco": "диско", "kpop": "кей-поп", "citypop": "японский сити-поп", "gospel": "госпел",
-}
-
-# Жанры с выверенным описанием: LM его не переписывает (иначе уводит «Советскую эстраду» в блюз, инди и т.п.)
-LITERAL_GENRES: frozenset[str] = frozenset({"sovpop"})
-
-
-def literal_caption(genres: list[str]) -> bool:
-    return any(g in LITERAL_GENRES for g in genres)
-
-
-# Жанры, которые без вокала теряют смысл: их сэмплы поются, сэмплы остальных жанров — инструментальные
-VOCAL_GENRES: frozenset[str] = frozenset({
-    "pop", "ruspop", "sovpop", "kpop", "hiphop", "rap", "rnb", "soul", "gospel",
-    "chanson", "frchanson", "romance", "ballad", "gregorian", "opera", "operetta", "disney",
-})
-
-# Жанры, в которых «зашит» язык вокала (код языка ACE); остальные сэмплы жанров поются по-английски
-GENRE_LANGUAGE: dict[str, str] = {
-    "ruspop": "ru", "sovpop": "ru", "chanson": "ru", "romance": "ru",
-    "frchanson": "fr", "latin": "es", "bossa": "pt", "kpop": "ko", "ghibli": "ja", "gregorian": "la", "opera": "it",
 }
 
 MOODS: list[tuple[str, str, str]] = [
@@ -189,9 +169,7 @@ _GENRE_TAGS = {g[0]: g[2] for g in GENRES}
 _MOOD_TAGS = {m[0]: m[2] for m in MOODS}
 _VOCAL = {v[0]: v for v in VOCALS}
 
-CAPTION_LIMIT = 500
-
-# ACE-Step: «модель плохо разрешает конфликты» между стилями/настроениями — подсказываем пользователю заранее.
+# Модель плохо разрешает конфликты между стилями и настроениями — подсказываем пользователю заранее
 MOOD_CONFLICTS: list[tuple[str, str]] = [
     ("sad", "happy"), ("dark", "happy"), ("calm", "energetic"), ("calm", "epic"),
     ("dreamy", "energetic"), ("sad", "energetic"), ("ethereal", "energetic"),
@@ -241,39 +219,11 @@ def is_instrumental(vocal: str) -> bool:
     return bool(_VOCAL.get(vocal, _VOCAL["auto"])[3])
 
 
-def build_caption(
-    genres: list[str],
-    moods: list[str],
-    vocal: str,
-    description_en: str = "",
-    negative_genres: list[str] | None = None,
-    voice: list[str] | None = None,
-    limit: int = CAPTION_LIMIT,
-) -> tuple[str, str]:
-    """Собирает английский caption и негативный промпт для LM.
-
-    Возвращает (caption, negative_prompt). Жанры, попавшие в негативные, из позитивных
-    убираются. negative_prompt = "NO USER INPUT", если негативных жанров нет.
-    """
-    negatives = [g for g in (negative_genres or []) if g in _GENRE_TAGS]
-    positives = [g for g in genres if g in _GENRE_TAGS and g not in negatives]
-
-    parts: list[str] = [_GENRE_TAGS[g] for g in positives]
+def build_caption(genres: list[str], moods: list[str], vocal: str, description_en: str = "", voice: list[str] | None = None,
+                  *, limit: int) -> str:
+    """Собирает английское описание не длиннее limit символов; лишнее отрезается с конца по запятой."""
+    parts = [_GENRE_TAGS[g] for g in genres if g in _GENRE_TAGS]
     parts += [_MOOD_TAGS[m] for m in moods if m in _MOOD_TAGS]
-    vocal_tags = _VOCAL.get(vocal, _VOCAL["auto"])[2]
-    if vocal_tags:
-        parts.append(vocal_tags)
-    if traits := voice_tags(vocal, voice or []):
-        parts.append(traits)
-    if description_en.strip():
-        parts.append(description_en.strip())
-
-    caption = ", ".join(parts)
-    if len(caption) > limit:
-        caption = caption[:limit].rsplit(",", 1)[0]
-
-    if negatives:
-        negative = ", ".join(_GENRE_TAGS[g].split(",")[0].strip() for g in negatives)
-    else:
-        negative = "NO USER INPUT"
-    return caption, negative
+    parts += [_VOCAL.get(vocal, _VOCAL["auto"])[2], voice_tags(vocal, voice or []), description_en.strip()]
+    caption = ", ".join(filter(None, parts))
+    return caption if len(caption) <= limit else caption[:limit].rsplit(",", 1)[0]

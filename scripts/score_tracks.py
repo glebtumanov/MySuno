@@ -1,4 +1,4 @@
-"""Оценка качества треков из библиотеки: python scripts/score_tracks.py [id|путь ...]  (без аргументов — вся библиотека)"""
+r"""Оценка качества звука: .venv\Scripts\python.exe scripts\score_tracks.py [id|путь ...]   (без аргументов — все треки)"""
 import sys
 from pathlib import Path
 

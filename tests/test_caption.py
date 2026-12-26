@@ -11,53 +11,64 @@ def words(n):
     return ", ".join(["warm piano"] * n)
 
 
-@unittest.skipUnless(caption.FLASH.tokenizer.exists() and caption.ACE.tokenizer.exists(), "нет токенизаторов моделей")
+@unittest.skipUnless(caption.TOKENIZER.exists(), "нет токенизатора модели")
 class MeasureTest(unittest.TestCase):
+    def measure(self, **req):
+        return caption.measure({"lyrics": "слова", **req}, PLAIN)
+
     def test_short_caption_fits(self):
-        r = caption.measure({"prompt": "warm piano", "vocal": "auto"}, PLAIN, is_flash=True)
+        r = self.measure(prompt="warm piano", vocal="auto")
         self.assertEqual((r["chars"], r["chars_limit"], r["lost"]), (10, 2000, ""))
         self.assertIn(r["tokens"], (2, 3))      # перевод строки шаблона может слиться с последним словом
         self.assertTrue(400 < r["tokens_limit"] < 512)
 
     def test_tags_are_counted(self):
-        bare = caption.measure({"prompt": "warm piano"}, PLAIN, is_flash=True)
-        full = caption.measure({"prompt": "warm piano", "genres": ["rock"], "vocal": "male", "voice": ["bass"]}, PLAIN, is_flash=True)
+        bare = self.measure(prompt="warm piano")
+        full = self.measure(prompt="warm piano", genres=["rock"], vocal="male", voice=["bass"])
         self.assertGreater(full["tokens"], bare["tokens"] + 5)
         self.assertIn("deep bass voice", full["caption"])
 
     def test_what_is_lost_matches_what_the_engine_drops(self):
-        req = {"prompt": words(60)}
-        r = caption.measure(req, PLAIN, is_flash=False)
-        kept = caption.compose(req, PLAIN, caption.ACE.chars)[0]
+        req = {"prompt": words(200), "lyrics": "слова"}
+        r = caption.measure(req, PLAIN)
+        kept = caption.compose(req, PLAIN)[0]
         self.assertGreater(r["chars"], r["chars_limit"])
-        self.assertLessEqual(len(kept), 500)
+        self.assertLessEqual(len(kept), caption.MAX_CHARS)
         self.assertEqual(kept + ", " + r["lost"], r["caption"])
 
-    def test_lyrics_take_space_from_flash_only(self):
-        req = {"prompt": "warm piano", "lyrics": "а" * 3000}
-        self.assertEqual(caption.measure(req, PLAIN, is_flash=True)["chars_limit"], flash.MAX_TEXT - 3000)
-        self.assertEqual(caption.measure(req, PLAIN, is_flash=False)["chars_limit"], 500)
-
-    def test_flash_instrumental_mark_is_counted(self):
-        req = {"prompt": "warm piano", "vocal": "none"}
-        engine_text = caption.for_flash(caption.compose(req, PLAIN, caption.FLASH.chars)[0], True)
-        r = caption.measure(req, PLAIN, is_flash=True)
-        self.assertEqual((r["caption"], r["lost"]), (engine_text, ""))
-        self.assertEqual((caption.for_flash("", True), caption.for_flash("", False)), ("instrumental music", "music"))
+    def test_lyrics_take_space_from_the_caption(self):
+        self.assertEqual(self.measure(prompt="warm piano", lyrics="а" * 3000)["chars_limit"], flash.MAX_TEXT - 3000)
 
     def test_token_overflow(self):
-        r = caption.measure({"prompt": " ".join("qzxv" for _ in range(390))}, PLAIN, is_flash=True)
+        r = self.measure(prompt=" ".join("qzxv" for _ in range(390)))
         self.assertLess(r["chars"], r["chars_limit"])
         self.assertGreater(r["tokens"], r["tokens_limit"])
         self.assertTrue(r["lost"])
 
     def test_missing_tokenizer_leaves_characters(self):
         with mock.patch.object(caption, "_tokenizer", side_effect=OSError):
-            r = caption.measure({"prompt": "warm piano"}, PLAIN, is_flash=True)
+            r = self.measure(prompt="warm piano")
         self.assertEqual((r["tokens"], r["chars"]), (None, 10))
 
     def test_empty(self):
-        self.assertEqual(caption.measure({}, PLAIN, is_flash=True)["tokens"], 0)
+        self.assertEqual(caption.measure({}, PLAIN)["tokens"], 0)
+
+
+class InstrumentalTest(unittest.TestCase):
+    def compose(self, **req):
+        return caption.compose(req, PLAIN)[0]
+
+    def test_no_words_means_instrumental(self):
+        """Голос без текста противоречил бы инструменталу, поэтому из описания он уходит."""
+        for req in ({"vocal": "female"}, {"vocal": "none", "lyrics": "слова"}, {"vocal": "male", "lyrics": "[Guitar Solo]"},
+                    {"instrumental": True, "lyrics": "слова"}):
+            self.assertTrue(caption.is_instrumental(req), req)
+            self.assertEqual(self.compose(prompt="warm piano", **req), "warm piano, instrumental")
+        self.assertEqual(self.compose(prompt="warm piano", vocal="female", lyrics="слова"), "female vocals, female singer, warm piano")
+
+    def test_empty_caption_and_existing_mark(self):
+        self.assertEqual((self.compose(), self.compose(lyrics="слова")), ("instrumental music", "music"))
+        self.assertEqual(self.compose(prompt="instrumental waltz"), "instrumental waltz")
 
 
 class SplitTest(unittest.TestCase):
