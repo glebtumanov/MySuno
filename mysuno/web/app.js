@@ -702,11 +702,11 @@ $("#f-export").addEventListener("click", () => {
 
 /* Чего в файле нет, то становится значением по умолчанию. Кроме числа вариантов и композиций, формата и папки: они не о самой
    песне и остаются как в форме */
-function loadSong({ form: song, notes }) {
+function loadSong({ form: song, notes, saved }) {
   const { batch, format, folder, count } = formSnapshot();
   const { count: newCount = count, ...form } = { batch, format, folder, ...song };
   replaceForm(form, { count: String(newCount), loaded: `<div>Загружены параметры из JSON${form.title ? `: «${esc(form.title)}»` : ""}</div>`
-    + notes.map((n) => `<div>⚠ ${esc(n)}</div>`).join("") });
+    + (saved ? `<div>Сохранено: ${esc(saved)}</div>` : "") + notes.map((n) => `<div>⚠ ${esc(n)}</div>`).join("") });
   scheduleUiSave();
 }
 
@@ -714,7 +714,7 @@ $("#f-import").addEventListener("click", () => {
   const dlg = document.createElement("dialog");
   dlg.innerHTML = `<form class="dlg json">
     <h3>Загрузить параметры из JSON</h3>
-    <p>Вставьте текст или выберите файл. Содержимое формы заменится, вернуть его можно кнопкой «Вернуть». Число вариантов и композиций, формат и папка останутся как есть, если их нет в файле.</p>
+    <p>Вставьте текст (он сохранится в папку songs под названием песни) или выберите файл. Содержимое формы заменится, вернуть его можно кнопкой «Вернуть». Число вариантов и композиций, формат и папка останутся как есть, если их нет в файле.</p>
     <textarea spellcheck="false" placeholder='{ "title": "…", "genres": ["rock"], "lyrics": "…" }'></textarea>
     <input type="file" accept=".json,.txt,application/json" hidden>
     <span class="form-msg err"></span>
@@ -726,13 +726,14 @@ $("#f-import").addEventListener("click", () => {
   document.body.appendChild(dlg);
   const area = $("textarea", dlg), file = $("input", dlg), msg = $(".form-msg", dlg), ok = $("[type=submit]", dlg);
   const close = () => { try { dlg.close(); } catch { /* уже закрыт */ } dlg.remove(); };
+  let fromFile = null;   // текст выбранного файла: его, в отличие от вставленного, сохранять в songs незачем
   const load = async () => {
     if (ok.disabled) return;   // уже загружается
     msg.textContent = "";
     if (!area.value.trim()) { msg.textContent = "Вставьте текст или выберите файл"; return; }
     ok.disabled = true;
     try {
-      const song = await api("/song-file", { method: "POST", body: { text: area.value } });
+      const song = await api("/song-file", { method: "POST", body: { text: area.value, save: area.value !== fromFile } });
       if (dlg.isConnected) { loadSong(song); close(); }   // иначе за это время нажали «Отмена»
     } catch (err) { msg.textContent = err.message; }
     ok.disabled = false;
@@ -742,6 +743,7 @@ $("#f-import").addEventListener("click", () => {
   file.addEventListener("change", async () => {
     if (!file.files[0]) return;
     area.value = await file.files[0].text();   // при ошибке текст можно поправить прямо здесь
+    fromFile = area.value;                     // переносы строк поле приводит к \n, поэтому берём из него
     file.value = "";                           // тот же файл можно выбрать ещё раз
     load();
   });

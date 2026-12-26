@@ -11,6 +11,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 HOME = Path(os.environ.get("MYSUNO_HOME") or ROOT).resolve()   # где лежат треки и данные
 TRACKS_DIR = HOME / "tracks"     # архив: папки и файлы — как в интерфейсе, метаданные внутри файлов (library.py)
+SONGS_DIR = HOME / "songs"       # вставленные JSON с параметрами песен (song_file.py)
 DATA = HOME / "data"             # служебное: настройки, кэш, временные файлы
 TMP_DIR = DATA / "tmp"
 INDEX_FILE = DATA / "index.db"   # кэш архива; можно удалить — соберётся заново по файлам

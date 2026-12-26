@@ -12,6 +12,7 @@ vendor/
 # Результаты работы, БД, логи, временные файлы
 data/
 /tracks/
+/songs/
 *.log
 *.db
 *.sqlite*

@@ -9,9 +9,10 @@ from __future__ import annotations
 import json
 import math
 import re
+from pathlib import Path
 from typing import Any, Iterable
 
-from . import flash, lyrics, presets
+from . import files, flash, lyrics, presets
 from .engine import MAX_BATCH
 
 MAX_CHARS = 100_000
@@ -73,6 +74,25 @@ def read(text: str, max_duration: float, folders: Iterable[str] = ()) -> tuple[d
                 notes.append(f"{key}: {exc} — параметр пропущен")
     _check_together(form, set(folders), notes)
     return form, notes
+
+
+def save(text: str, directory: Path) -> Path:
+    """Сохраняет JSON из текста под названием песни, без пояснений вокруг него. Занятое имя получает номер, а точная копия не нужна."""
+    data = _parse(text, [])
+    content = _whole(json.dumps(data, ensure_ascii=False, indent=2)) + "\n"
+    try:
+        name = files.clean_name(_text("title", data.get("title"), []))
+    except ValueError:                       # названия нет или в нём одни запрещённые знаки
+        name = "Без названия"
+    directory.mkdir(parents=True, exist_ok=True)
+    path, number = directory / f"{name}.json", 0
+    while path.exists():
+        if path.is_file() and path.read_bytes().replace(b"\r\n", b"\n") == content.encode("utf-8"):
+            return path
+        number += 1
+        path = directory / f"{name} {number}.json"
+    files.write_text(path, content)
+    return path
 
 
 # ------------------------------------------------------------------ разбор текста

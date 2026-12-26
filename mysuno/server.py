@@ -208,6 +208,7 @@ def measure_caption(body: CaptionBody):
 
 class SongFileBody(BaseModel):
     text: str
+    save: bool = False       # сохранить в папку songs: текст вставлен, а не прочитан из файла
 
 
 @app.post("/api/song-file")
@@ -218,7 +219,15 @@ def read_song_file(body: SongFileBody):
         form, notes = song_file.read(body.text, config.load_settings()["max_duration"], folders)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return {"form": form, "notes": notes}
+    saved = None
+    if body.save:
+        try:
+            path = song_file.save(body.text, config.SONGS_DIR)
+            saved = f"{path.parent.name}/{path.name}"
+        except OSError as exc:       # песня всё равно загружается
+            logger.warning("Не удалось сохранить JSON песни: {}", exc)
+            notes.append(f"Не удалось сохранить файл в папку songs: {exc}")
+    return {"form": form, "notes": notes, "saved": saved}
 
 
 # ------------------------------------------------------------------ генерация

@@ -1,7 +1,10 @@
 """Тесты загрузки параметров песни из JSON (без GPU и моделей)."""
 import json
 import re
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from mysuno import config, presets, song_file
 
@@ -57,6 +60,41 @@ class ParseTests(unittest.TestCase):
             with self.assertRaises(ValueError) as err:
                 read(text)
             self.assertIn(part, str(err.exception))
+
+
+class SaveTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name) / "songs"
+
+    def test_named_after_song_without_text_around(self):
+        path = song_file.save('Вот файл:\n```json\n{"title": "Дождь: ночь?", "mood": "x", "lyrics": "а\\nб",}\n```', self.dir)
+        self.assertEqual((path.parent, path.name), (self.dir, "Дождь – ночь.json"))
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"title": "Дождь: ночь?", "mood": "x", "lyrics": "а\nб"})
+
+    def test_same_name_never_overwrites(self):
+        names = [song_file.save(json.dumps({"title": "Дождь", "bpm": bpm}), self.dir).name for bpm in (90, 91, 90, 91, 92)]
+        self.assertEqual(names, ["Дождь.json", "Дождь 1.json", "Дождь.json", "Дождь 1.json", "Дождь 2.json"])
+        self.assertEqual(len(list(self.dir.iterdir())), 3)
+
+    def test_odd_titles(self):
+        for title, name in ((None, "Без названия"), ("???", "Без названия"), (5, "Без названия"), ("../../a", "-..-a"), ("con", "_con"),
+                            ("а" * 300, "а" * 120), ("а\ud83d", "а")):
+            path = song_file.save(json.dumps({"title": title, "seed": len(name)}), self.dir)
+            self.assertEqual(path.parent, self.dir)
+            self.assertTrue(path.stem.startswith(name), path.name)
+
+    def test_server_saves_only_when_asked(self):
+        from mysuno import server
+        text = '{"title": "Дождь"}'
+        with mock.patch.object(config, "SONGS_DIR", self.dir):
+            self.assertIsNone(server.read_song_file(server.SongFileBody(text=text))["saved"])
+            self.assertFalse(self.dir.exists())
+            self.assertEqual(server.read_song_file(server.SongFileBody(text=text, save=True))["saved"], "songs/Дождь.json")
+            with mock.patch.object(song_file, "save", side_effect=PermissionError("нет прав")):
+                answer = server.read_song_file(server.SongFileBody(text=text, save=True))
+            self.assertEqual((answer["form"], answer["saved"], len(answer["notes"])), ({"title": "Дождь"}, None, 1))
 
 
 class ValueTests(unittest.TestCase):
