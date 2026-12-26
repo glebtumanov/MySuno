@@ -849,6 +849,14 @@ function queueTrackRow(t, j) {
   </div>`;
 }
 
+/* ---- очистка списка: уходят прослушанные треки, кроме того, который играет или стоит на паузе ---- */
+const clearable = () => queueTracks().filter((t) => !S.unheard.has(t.id) && (t.id !== S.playingId || audio.ended));
+
+$("#queueClear").addEventListener("click", async () => {
+  try { await api("/queue/clear", { method: "POST", body: { track_ids: clearable().map((t) => t.id) } }); } catch (err) { alert(err.message); }
+  pollNow();
+});
+
 /* ---- остановка очереди и время её завершения (под кнопкой «Сгенерировать») ---- */
 function renderQueueState() {
   const songs = S.jobs.filter((j) => j.cost), running = songs.find((j) => j.status === "running");
@@ -1225,6 +1233,7 @@ function markPlaying() {
   });
   showProgress();
   $$("[data-qp=play]").forEach((b) => (b.textContent = S.queueSrc === "jobs" && !audio.paused ? "⏸" : "▶"));
+  $("#queueClear").disabled = !clearable().length;
 }
 
 /* Ход играющего трека в его строке очереди */

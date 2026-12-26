@@ -16,6 +16,7 @@ import threading
 import time
 import traceback
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -267,15 +268,21 @@ class JobManager:
                     self._save()
 
     def forget_track(self, track_id: str) -> None:
-        """Убирает трек из готовых задач очереди (дизлайк или удаление); опустевшая готовая задача исчезает."""
+        self.forget_tracks([track_id])
+
+    def forget_tracks(self, track_ids: Iterable[str]) -> None:
+        """Убирает треки из списка очереди (дизлайк, удаление, очистка списка); опустевшая готовая задача исчезает."""
+        gone, changed = set(track_ids), False
         with self._lock:
             for job in list(self._jobs.values()):
-                if track_id not in job.track_ids:
+                if gone.isdisjoint(job.track_ids):
                     continue
-                job.track_ids.remove(track_id)
-                job.heard.discard(track_id)
+                changed = True
+                job.track_ids = [i for i in job.track_ids if i not in gone]
+                job.heard -= gone
                 if not job.track_ids and job.status == "done":
                     del self._jobs[job.id]
+            if changed:
                 self._save()
 
     def folder_moved(self, old: str, new: str) -> None:

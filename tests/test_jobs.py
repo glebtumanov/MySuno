@@ -174,6 +174,18 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(len(left), HISTORY_LIMIT)
         self.assertTrue(left >= {j["id"] for j in jobs[5:]})
 
+    def test_clearing_heard_tracks(self):
+        manager = self.server()
+        a, b, _ = (self.ready(manager, title) for title in "АБВ")
+        self.wait(manager, manager.submit({"title": "Г", "fail": True}).id, "error")
+        for job in (a, b):
+            manager.mark_heard(job["track_ids"][0])
+        manager.forget_tracks([a["track_ids"][0], b["track_ids"][0], "нет такого"])
+        self.assertEqual([j["title"] for j in manager.list()], ["Г", "В"])
+        manager.close()
+        self.assertEqual([j["title"] for j in self.server(start=False).list()], ["Г", "В"])
+        self.assertEqual(len(self.library.tracks), 3)      # сами песни остались в архиве
+
     def test_folder_rename_reaches_interrupted_job(self):
         manager = self.server(start=False)
         job_id = manager.submit({"title": "x", "folder": "Рок/Баллады"}).id

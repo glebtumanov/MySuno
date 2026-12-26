@@ -233,6 +233,8 @@ details:not([open]) > summary::before { transform: none; }
 .queue-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
 .queue-head h2 { margin: 0; flex: 1; }
 .q-ctl { display: flex; gap: 4px; }
+#queueClear { margin-right: 8px; }
+#queueClear:disabled:hover { border-color: var(--line); }
 .btn.rate, .q-actions .btn.rate { color: var(--muted); }
 .btn.rate:hover { color: var(--text); }
 .btn.rate.on .ico { fill: currentColor; fill-opacity: .25; }

@@ -258,6 +258,17 @@ def list_jobs():
     return {"jobs": jobs.list(), "paused": jobs.paused, "engine": engine.status(), "library_revision": library.revision}
 
 
+class ClearBody(BaseModel):
+    track_ids: list[str]
+
+
+@app.post("/api/queue/clear")
+def clear_queue(body: ClearBody):
+    """Убирает готовые треки из списка очереди. Файлы и вкладка «Треки» не меняются."""
+    jobs.forget_tracks(body.track_ids)
+    return {"ok": True}
+
+
 @app.post("/api/queue/{action}")
 def control_queue(action: Literal["stop", "finish", "resume"]):
     """stop — остановить сразу, finish — доделать текущую песню и остановиться, resume — возобновить."""
