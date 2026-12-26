@@ -53,7 +53,7 @@ const S = {
   presets: null, settings: null, engine: null,
   folders: [], totals: { total: 0, unfiled: 0 }, currentFolder: "*", libAge: 0,   // "*" — все треки, "" — без папки, иначе путь папки
   libRev: null, selected: new Set(), selAnchor: null, openDetails: new Set(), dragging: null,
-  tracks: [], trackCache: {}, jobs: [], prevJobStatus: {},
+  tracks: [], trackCache: {}, jobs: [], paused: false, prevJobStatus: {},
   queue: [], queueIdx: -1, playingId: null, unheard: new Set(),   // unheard — треки очереди, которые ещё не послушали
   genres: new Set(), moods: new Set(), vocal: "auto", voice: new Set(),
 };
@@ -587,10 +587,10 @@ async function onGenerate(e) {
       if (count > 1) msg.textContent = `Добавлено ${i + 1} из ${count}…`;
     }
     msg.className = "form-msg ok";
-    msg.textContent = count > 1 ? `Добавлено задач в очередь: ${count}` : "Задача добавлена в очередь";
+    msg.innerHTML = `${count > 1 ? `Добавлено задач в очередь: ${count}` : "Задача добавлена в очередь"}<span id="queueSize"></span>`;   // число допишет renderQueueState
     if (job.warnings && job.warnings.length) {
       msg.className = "form-msg"; msg.style.color = "var(--warn)";
-      msg.textContent = "Принято. Замечания: " + job.warnings.join(" · ");
+      msg.append(". Замечания: " + job.warnings.join(" · "));
     } else { msg.style.color = ""; }
     pollNow();
   } catch (err) {
@@ -846,6 +846,61 @@ function queueTrackRow(t, j) {
   </div>`;
 }
 
+/* ---- остановка очереди и время её завершения (под кнопкой «Сгенерировать») ---- */
+function renderQueueState() {
+  const songs = S.jobs.filter((j) => j.cost), running = songs.find((j) => j.status === "running");
+  const waiting = songs.length - (running ? 1 : 0), stopping = Boolean(running?.stopping);
+  const left = (list) => list.reduce((sum, j) => sum + secondsLeft(j), 0);
+
+  const size = $("#queueSize");
+  if (size) size.textContent = songs.length ? ` (всего песен в очереди: ${songs.length})` : "";
+
+  const finishing = S.paused && Boolean(running) && !stopping;
+  const button = (action, enabled, title, mark = "") => {
+    const b = $(`[data-queue=${action}]`);
+    b.disabled = !enabled;
+    b.className = `btn icon ${mark}`;
+    if (b.title !== title) b.title = title;
+  };
+  button("stop", running ? !(S.paused && stopping) : !S.paused && waiting,
+    "Остановить очередь сразу\nТекущая песня прервётся и после возобновления начнётся заново");
+  button("finish", running && !S.paused,
+    "Доделать песню и остановиться\nТекущая песня догенерируется, остальные останутся ждать", finishing ? "on" : "");
+  button("resume", S.paused, finishing ? "Не останавливать очередь\nПосле текущей песни начнётся следующая" : "Возобновить очередь", S.paused ? "go" : "");
+
+  let text = "";
+  if (!S.paused) text = songs.length ? `Очередь закончится примерно ${clockIn(left(songs))}` : "";
+  else if (stopping) text = "Останавливаю очередь…";
+  else if (running) text = `Очередь остановится после текущей песни, примерно ${clockIn(left([running]))}${waiting ? `. Останется ждать песен: ${waiting}` : ""}`;
+  else text = waiting ? `Очередь остановлена. Ждёт песен: ${waiting}, это примерно ${humanTime(left(songs))} работы` : "Очередь остановлена: новые песни будут ждать возобновления";
+  const info = $("#queueInfo");
+  info.hidden = !text;
+  info.classList.toggle("paused", S.paused);
+  if (info.textContent !== text) info.textContent = text;
+}
+
+/* Сколько ещё считать задачу, с. В начале верим оценке по прошлым песням, к концу — тому, как идёт эта */
+function secondsLeft(j) {
+  const total = estimateSeconds(j.cost);
+  if (j.status !== "running") return total;
+  return j.stopping && !S.paused ? 0 : (1 - j.progress) * ((1 - j.progress) * total + j.elapsed);
+}
+
+/* «в 14:35 (через 40 мин)»; для далёкого времени минуты округляются до пяти — точнее оценка всё равно не бывает */
+function clockIn(sec) {
+  const step = (sec > 1800 ? 5 : 1) * 60000, end = new Date(Math.ceil((Date.now() + sec * 1000) / step) * step);
+  const midnight = (d) => new Date(d).setHours(0, 0, 0, 0), days = Math.round((midnight(end) - midnight(Date.now())) / 86400000);
+  const day = days === 0 ? "" : days === 1 ? "завтра " : `${end.toLocaleDateString("ru-RU", { day: "numeric", month: "long" })} `;
+  return `${day}в ${end.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })} (через ${humanTime(sec)})`;
+}
+
+$("#queueCtl").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-queue]");
+  if (!b) return;
+  try { await api(`/queue/${b.dataset.queue}`, { method: "POST" }); } catch (err) { alert(err.message); }
+  pollNow();
+});
+
 /* ---- «послушано»: трек звучал не меньше HEARD_SECONDS (перемотка не считается) или нажата ✓ ---- */
 const HEARD_SECONDS = 5;
 const heardHere = new Set();   // отмечены на этой странице: опрос мог уйти раньше, чем отметка дошла до сервера
@@ -971,12 +1026,14 @@ async function poll() {
     S.engine = data.engine;
     const finishedNow = data.jobs.some((j) => j.status === "done" && S.prevJobStatus[j.id] && S.prevJobStatus[j.id] !== "done");
     S.jobs = data.jobs;
+    S.paused = data.paused;
     S.jobs.forEach((j) => (S.prevJobStatus[j.id] = j.status));
-    busy = S.jobs.some((j) => j.status === "running" || j.status === "queued");
+    busy = S.jobs.some((j) => j.status === "running" || (j.status === "queued" && !S.paused));
     if (finishedNow || S.libRev === null || S.jobs.some((j) => (j.track_ids || []).some((id) => !S.trackCache[id]))) await refreshTrackCache();
     if (data.library_revision !== S.libRev) await libraryChanged(data.library_revision);
     syncUnheard();
     renderJobs();
+    renderQueueState();
     renderEngineBadge();
     if (finishedNow && $("#view-library").classList.contains("active")) loadLibrary();
     if ($("#view-settings").classList.contains("active")) renderEngineInfo();

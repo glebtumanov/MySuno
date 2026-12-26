@@ -165,6 +165,17 @@ details:not([open]) > summary::before { transform: none; }
 .ico { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .btn.danger:hover { border-color: var(--bad); color: var(--bad); }
 .form-actions { display: flex; align-items: center; gap: 14px; margin-top: 8px; flex-wrap: wrap; }
+/* остановить очередь · доделать песню и остановиться · возобновить */
+.queue-ctl { display: flex; gap: 4px; }
+.queue-ctl .btn { width: 44px; height: 48px; padding: 0; }
+.queue-ctl .ico { width: 21px; height: 21px; }
+.ico .solid { fill: currentColor; }
+.queue-ctl .btn:disabled { opacity: .35; }
+.queue-ctl .btn:disabled:hover { border-color: var(--line); }
+.queue-ctl .btn.on { opacity: 1; border-color: var(--warn); color: var(--warn); }
+.queue-ctl .btn.go { border-color: var(--good); color: var(--good); }
+.queue-info { flex: 1 0 100%; margin: -4px 0 0; color: var(--muted); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.queue-info.paused { color: var(--warn); }
 .gen-count { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13.5px; }
 .gen-count select { width: auto; padding: 8px 10px; }
 .form-msg { color: var(--muted); font-size: 13.5px; }

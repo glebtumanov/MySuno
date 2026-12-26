@@ -207,6 +207,11 @@
         <div class="tag-warn form-warn" id="f-warn" hidden></div>
         <div class="form-actions">
           <button type="submit" class="btn primary big" id="genBtn" title="Поставить композицию в очередь генерации">Сгенерировать</button>
+          <div class="queue-ctl" id="queueCtl" role="group" aria-label="Управление очередью">
+            <button type="button" class="btn icon" data-queue="stop" aria-label="Остановить очередь" disabled><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.5h18M3 12h7.5M3 18.5h7.5"/><rect class="solid" x="15" y="12" width="6" height="6.5" rx=".5"/></svg></button>
+            <button type="button" class="btn icon" data-queue="finish" aria-label="Доделать песню и остановиться" disabled><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 17V5.5L18 3.5v4"/><circle cx="5.75" cy="17" r="2.75"/><rect class="solid" x="15" y="12" width="6" height="6.5" rx=".5"/></svg></button>
+            <button type="button" class="btn icon" data-queue="resume" aria-label="Возобновить очередь" disabled><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.5h18M3 12h7.5M3 18.5h7.5"/><path class="solid" d="M15.5 11.5v7.5l5.5-3.75Z"/></svg></button>
+          </div>
           <label class="gen-count" title="Сколько разных композиций создать: каждая — отдельная задача со своим seed">
             Композиций
             <select id="f-count">
@@ -215,6 +220,7 @@
             </select>
           </label>
           <span class="form-msg" id="formMsg"></span>
+          <p class="queue-info" id="queueInfo" hidden></p>
         </div>
       </form>
 
