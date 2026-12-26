@@ -98,6 +98,10 @@ main { width: 100%; padding: 20px 24px 110px; }  /* на всю ширину о�
 /* ---------- формы ---------- */
 .field { display: block; margin-bottom: 16px; }
 .field > span { display: block; margin-bottom: 6px; font-weight: 600; font-size: 14px; }
+/* название и папка в одной строке; если подпись переносится, поля всё равно стоят вровень */
+.title-row { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(136px, 1fr); gap: 12px; align-items: end; }
+.title-row input, .title-row select { height: 42px; }
+.title-row select { text-overflow: ellipsis; }
 input[type=text], input[type=number], input[type=search], textarea, select {
   width: 100%; background: var(--panel-2); color: var(--text);
   border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; font: inherit;

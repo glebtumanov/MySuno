@@ -56,10 +56,16 @@
           <button type="button" class="btn icon" id="f-loadedClose" title="Скрыть">✕</button>
         </div>
 
-        <label class="field">
-          <span>Название <em>(необязательно)</em></span>
-          <input type="text" id="f-title" maxlength="120" title="Название трека. Пусто — название составится из жанров" placeholder="Осенний дождь">
-        </label>
+        <div class="title-row">
+          <label class="field">
+            <span>Название <em>(необязательно)</em></span>
+            <input type="text" id="f-title" maxlength="120" title="Название трека. Пусто — название составится из жанров" placeholder="Осенний дождь">
+          </label>
+          <label class="field" title="Папка на вкладке «Треки», куда попадёт готовый трек">
+            <span>Сохранить в папку</span>
+            <select id="f-folder"><option value="">Без папки</option></select>
+          </label>
+        </div>
 
         <div class="field">
           <span>Описание музыки и жанры</span>
@@ -157,9 +163,6 @@
                 <button type="button" data-v="" class="on" title="Формат из «Настроек»">По умолчанию</button><button type="button" data-v="flac" title="Без потерь, файл крупнее MP3 в 4–6 раз">FLAC</button><button type="button" data-v="mp3" title="Компактный, со сжатием с потерями">MP3</button><button type="button" data-v="wav" title="Без сжатия, самый большой файл">WAV</button>
               </div>
             </div>
-            <label title="Папка на вкладке «Треки», куда попадёт готовый трек">Сохранить в папку
-              <select id="f-folder"><option value="">Без папки</option></select>
-            </label>
             <div class="span-2 model-params">
               <div class="mp-title">Параметры модели</div>
               <p class="hint">«Авто» — значения, с которыми модель оценивали её авторы. Меняйте по одному и сравнивайте на одном seed.</p>
