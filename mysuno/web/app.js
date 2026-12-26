@@ -973,7 +973,7 @@ async function poll() {
     S.jobs = data.jobs;
     S.jobs.forEach((j) => (S.prevJobStatus[j.id] = j.status));
     busy = S.jobs.some((j) => j.status === "running" || j.status === "queued");
-    if (finishedNow || S.jobs.some((j) => (j.track_ids || []).some((id) => !S.trackCache[id]))) await refreshTrackCache();
+    if (finishedNow || S.libRev === null || S.jobs.some((j) => (j.track_ids || []).some((id) => !S.trackCache[id]))) await refreshTrackCache();
     if (data.library_revision !== S.libRev) await libraryChanged(data.library_revision);
     syncUnheard();
     renderJobs();
@@ -1005,17 +1005,19 @@ async function libraryChanged(rev) {
 async function refreshTrackCache() {
   const { tracks } = await api("/tracks");
   S.trackCache = Object.fromEntries(tracks.map((t) => [t.id, t]));
+  measurePace(tracks);
 }
 
 /* ===================== счётчик описания, оценка времени, предупреждения ===================== */
 /* Счётчик под описанием. Считает сервер токенизатором самой модели: предел относится к итоговому английскому тексту
    (перевод + жанры + настроение + голос), а не к набранному. Запрос один за раз; пока он идёт, запоминается последнее состояние. */
+const hasWords = (lyrics) => /[\p{L}\p{N}_]/u.test(lyrics.replace(/\[[^\]]*\]/g, ""));   // теги в скобках — не слова
 const tokenCount = {};
 function countTokens() {
   const { prompt, genres, moods, vocal, voice, lyrics } = createFormState();
   const body = { prompt, genres, moods, vocal, voice, lyrics: lyrics.slice(0, 8000) };
   // от текста песни важны только его длина (общий предел) и есть ли в нём слова (без них нет и голоса)
-  const words = /[\p{L}\p{N}_]/u.test(body.lyrics.replace(/\[[^\]]*\]/g, ""));
+  const words = hasWords(body.lyrics);
   const key = JSON.stringify([{ ...body, lyrics: [body.lyrics.length, words] }, S.settings.translate]);
   if (key === tokenCount.key) return;
   Object.assign(tokenCount, { key, body });
@@ -1070,12 +1072,31 @@ const AUTO_STEPS = 16;       // сколько шагов модель дела�
 const SLOW_SECONDS = 600;    // с какой длительности счёта предупреждать
 
 /* Примерное время счёта, с: на каждую секунду песни — постоянная часть (LM, декодер, оценка) и цена шага диффузии.
-   Замеры на RTX 5070 Ti; на другой видеокарте числа другие, но порядок тот же. */
-function estimateSeconds({ duration, batch, steps }) {
-  if (steps > 30) steps = (steps + 1) / 2;   // дальше считает солвер ab3: один вызов модели на шаг, а не два (flash.sampler)
-  const [base, step] = S.engine?.plan?.flash_engine === "wsl" ? [0.185, 0.0047] : [0.36, 0.0092];
-  return duration * batch * (base + step * steps);
+   Замеры на RTX 5070 Ti; поправку на эту видеокарту и на то, что песни со словами выходят длиннее заказанного, даёт pace. */
+function estimateSeconds(cost) {
+  return rawSeconds(cost, S.engine?.plan?.flash_engine) * (pace[cost.sung] ?? pace[!cost.sung] ?? 1);
 }
+
+function rawSeconds({ duration, batch, steps }, engine) {
+  steps = steps || AUTO_STEPS;
+  if (steps > 30) steps = (steps + 1) / 2;   // дальше считает солвер ab3: один вызов модели на шаг, а не два (flash.sampler)
+  const [base, step] = engine === "wsl" ? [0.185, 0.0047] : [0.36, 0.0092];
+  return (duration || 60) * (batch || 1) * (base + step * steps);
+}
+
+/* Во сколько раз последние песни считались дольше формулы: медиана, отдельно со словами (true) и без (false) */
+const pace = {}, PACE_TRACKS = 10;
+function measurePace(tracks) {
+  const recent = tracks.filter((t) => t.gen_seconds > 0 && t.params.plan?.flash_engine && t.params.request)
+    .sort((a, b) => b.created_at - a.created_at);
+  for (const sung of [true, false]) {
+    const ratios = recent.filter((t) => isSung(t.params.request) === sung).slice(0, PACE_TRACKS)
+      .map((t) => t.gen_seconds / rawSeconds(t.params.request, t.params.plan.flash_engine)).sort((a, b) => a - b);
+    pace[sung] = ratios[Math.floor(ratios.length / 2)];
+  }
+}
+
+const isSung = (request) => hasWords(request.lyrics || "") && !request.instrumental && request.vocal !== "none";
 
 function humanTime(sec) {
   const min = Math.max(1, Math.round(sec / 60));
@@ -1085,10 +1106,11 @@ function humanTime(sec) {
 function formWarnings() {
   const out = [], steps = numOrNull("#f-steps") ?? AUTO_STEPS, duration = Number($("#f-duration").value);
   const batch = Number($("#f-batch").value), count = Number($("#f-count").value);
-  const total = estimateSeconds({ duration, batch, steps }) * count;
+  const sung = isSung({ lyrics: $("#f-lyrics").value, vocal: S.vocal });
+  const total = estimateSeconds({ duration, batch, steps, sung }) * count;
   if (total >= SLOW_SECONDS) {
     const what = [count > 1 ? `композиций: ${count}` : "", batch > 1 ? `вариантов: ${batch}` : "", `длительность ${fmtTime(duration)}`, `шагов: ${steps}`];
-    const light = estimateSeconds({ duration, batch: 1, steps: Math.min(steps, AUTO_STEPS) });
+    const light = estimateSeconds({ duration, batch: 1, steps: Math.min(steps, AUTO_STEPS), sung });
     out.push(`Это займёт примерно ${humanTime(total)} (${what.filter(Boolean).join(", ")}).`
       + (total > light * 1.5 ? ` Одна композиция без выбора лучшего${steps > AUTO_STEPS ? " и с шагами «авто»" : ""} — около ${humanTime(light)}` : ""));
   }

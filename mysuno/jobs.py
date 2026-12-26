@@ -22,7 +22,7 @@ from typing import Any
 
 from loguru import logger
 
-from . import __version__, config, files, metadata, presets
+from . import __version__, caption, config, files, metadata, presets
 from .engine import Cancelled, Engine
 from .library import Library
 
@@ -65,7 +65,15 @@ class Job:
             "created_at": self.created_at,
             "title": _job_title(self),
             "stopping": self.stopping or self.requeue,
+            "cost": self._cost(),
         }
+
+    def _cost(self) -> dict[str, Any] | None:
+        """От чего зависит время генерации: по этому интерфейс считает, когда закончится очередь."""
+        if self.kind != "generate" or self.status not in ("queued", "running"):
+            return None
+        return {**{k: self.request.get(k) for k in ("duration", "batch", "steps")},
+                "sung": not caption.is_instrumental(self.request)}
 
     def unheard(self) -> list[str]:
         return [i for i in self.track_ids if i not in self.heard]

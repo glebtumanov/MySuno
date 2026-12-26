@@ -271,6 +271,15 @@ class QueueTest(unittest.TestCase):
         manager = self.server(start=False)
         self.assertEqual((manager.list()[0]["status"], manager.paused), ("queued", True))
 
+    def test_cost_is_known_until_the_song_is_ready(self):
+        manager = self.server(start=False)
+        sung = manager.submit({"title": "А", "duration": 90, "batch": 4, "steps": None, "lyrics": "[verse]\nДождь"}).id
+        tags_only = manager.submit({"title": "Б", "duration": 60, "lyrics": "[inst]"}).id
+        self.assertEqual(self.job(manager, sung)["cost"], {"duration": 90, "batch": 4, "steps": None, "sung": True})
+        self.assertFalse(self.job(manager, tags_only)["cost"]["sung"])
+        manager.cancel(sung)
+        self.assertIsNone(self.job(manager, sung)["cost"])
+
     def test_failed_save_does_not_stop_the_queue(self):
         manager = self.server()
         with mock.patch.object(files, "replace", side_effect=files.FileBusy("занят")):
