@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 # русское название секции → английский тег
 _SECTION_MAP = {
@@ -20,7 +21,11 @@ _SECTION_MAP = {
     "финальный припев": "Final Chorus", "final chorus": "Final Chorus",
 }
 _TAG = re.compile(r"^\s*\[\s*([^\]]+?)\s*\]\s*$")
-_VOWELS = set("аеёиоуыэюяaeiouy")
+_VOWELS = set("аеёиоуыэюяіїє")
+_WORD = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*")
+_LATIN_VOWELS = re.compile("[aeiouyœæø]+")
+# немая e на конце английских и французских слов: love, you're, loved (но wanted — два слога, little — тоже)
+_SILENT_E = re.compile("(?<=[^aeiouy])(?<![^aeiouy]l)e$|(?<=[^aeiouytd])ed$")
 
 
 # Ремарка в круглых скобках: «(гитара плачет)». Модель поёт всё, что в круглых скобках, бэк-вокалом
@@ -35,8 +40,16 @@ def has_words(text: str) -> bool:
 
 
 def count_syllables(line: str) -> int:
-    """Грубая оценка числа слогов (русский: слогов ≈ гласных)."""
-    return sum(1 for ch in line.lower() if ch in _VOWELS)
+    """Грубая оценка числа слогов: в кириллице их столько, сколько гласных, в латинице — сколько групп гласных подряд."""
+    return sum(_word_syllables(word) for word in _WORD.findall(unicodedata.normalize("NFC", line).lower()))
+
+
+def _word_syllables(word: str) -> int:
+    if re.search("[а-яёіїєґ]", word):
+        return sum(ch in _VOWELS for ch in word)
+    letters = "".join(ch for ch in unicodedata.normalize("NFD", word) if ch.isalpha())   # é → e
+    groups = len(_LATIN_VOWELS.findall(letters))
+    return groups - 1 if groups > 1 and _SILENT_E.search(word) else groups
 
 
 def _canon_tag(inner: str) -> str:
@@ -100,4 +113,4 @@ def normalize(text: str, auto_structure: bool = True) -> tuple[str, list[str]]:
             warnings.append(f"Строка слишком длинная ({n} слогов, лучше 6–10): «{ln.strip()[:40]}…»")
         elif 0 < n < 3 and len(ln.split()) < 2:
             warnings.append(f"Очень короткая строка: «{ln.strip()}»")
-    return text, warnings[:8]
+    return text, list(dict.fromkeys(warnings))[:8]     # строка припева повторяется — замечание о ней одно

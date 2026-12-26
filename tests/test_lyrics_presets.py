@@ -55,6 +55,16 @@ class LyricsTests(unittest.TestCase):
 
     def test_syllable_count(self):
         self.assertEqual(lyrics.count_syllables("Дождь стучит по крыше"), 6)   # дождь·стучит(2)·по·крыше(2)
+        for line, count in (("I taught you how to say you're sorry", 9), ("You're everything I wanted you to be", 10),
+                            ("And I taught you that ridiculous smile", 10), ("She loved a little fire", 6),
+                            ("Les lumières de novembre", 7), ("Été", 2), ("Моя love, мой дом", 5), ("Її очі", 4), ("Мой, ёлка", 3)):
+            self.assertAlmostEqual(lyrics.count_syllables(line), count, delta=1 if line.isascii() or "è" in line else 0, msg=line)
+
+    def test_english_lines_of_normal_length_and_repeats(self):
+        chorus = "[Chorus]\nYou're everything I wanted you to be"
+        self.assertEqual(lyrics.normalize(f"{chorus}\n\n{chorus}")[1], [])
+        long = "[Chorus]\nEverybody in the city is remembering the beautiful melodies of yesterday"
+        self.assertEqual(len(lyrics.normalize(f"{long}\n\n{long}")[1]), 1)
 
 
 class ConflictTests(unittest.TestCase):
