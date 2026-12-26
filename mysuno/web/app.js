@@ -657,7 +657,7 @@ function applyRequestToForm(req) {
 }
 
 /* ===== сброс формы «Создать» ===== */
-const FORM_DEFAULTS = { batch: QUALITY.good.batch, folder: "" };   // остальное applyRequestToForm подставляет само
+const FORM_DEFAULTS = { batch: QUALITY.max.batch, folder: "" };   // остальное applyRequestToForm подставляет само
 let formUndo = null;   // форма до сброса или загрузки JSON и сразу после: вернуть можно, пока в ней ничего не изменили
 
 /* Всё содержимое формы как набрано: текст песни виден и при «Без вокала» */
