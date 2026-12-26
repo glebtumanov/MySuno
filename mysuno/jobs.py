@@ -2,6 +2,9 @@
 
 Очередь хранится в data/queue.json и переживает перезапуск: ожидающие задачи продолжаются сами, а та, что выполнялась,
 становится прерванной — её параметры целы, и её можно начать заново (retry).
+
+Очередь можно остановить (pause) и возобновить (resume). Остановленная не берёт новых песен, в том числе после перезапуска;
+добавлять их в неё можно.
 """
 from __future__ import annotations
 
@@ -44,6 +47,7 @@ class Job:
     track_ids: list[str] = field(default_factory=list)
     heard: set[str] = field(default_factory=set)   # послушанные из track_ids
     stopping: bool = False          # пользователь нажал «Остановить»
+    requeue: bool = False           # прервана остановкой всей очереди: вернётся на своё место и потом начнётся заново
 
     def to_dict(self) -> dict[str, Any]:
         now = time.time()
@@ -60,6 +64,7 @@ class Job:
             "elapsed": round(end - self.started_at, 1) if self.started_at else 0,
             "created_at": self.created_at,
             "title": _job_title(self),
+            "stopping": self.stopping or self.requeue,
         }
 
     def unheard(self) -> list[str]:
@@ -71,7 +76,8 @@ class Job:
     def reset(self) -> None:
         """Обратно в очередь, как только что созданная. Треки прошлой попытки, если были, остаются в архиве."""
         self.set_status("queued")
-        self.progress, self.started_at, self.finished_at, self.error, self.stopping = 0.0, None, None, None, False
+        self.progress, self.started_at, self.finished_at, self.error = 0.0, None, None, None
+        self.stopping = self.requeue = False
         self.track_ids, self.heard = [], set()
 
     def dump(self) -> dict[str, Any]:
@@ -87,14 +93,17 @@ class Job:
         job.track_ids = [i for i in job.track_ids if isinstance(i, str) and library.get_track(i)]
         if job.status == "running":     # сервер выключился посреди генерации
             shutil.rmtree(config.TMP_DIR / job.id, ignore_errors=True)
-            job.status = "done" if job.track_ids else "cancelled" if job.stopping else "interrupted"
+            job.status = ("done" if job.track_ids else "cancelled" if job.stopping else "queued" if job.requeue
+                          else "interrupted")
+            job.requeue = False
             job.started_at = None       # сколько она успела поработать, уже не важно
         job.set_status(job.status)      # неизвестный статус — KeyError
         job.to_dict()                   # значения не тех типов обнаружатся здесь, а не при каждом опросе
         return job
 
 
-_SAVED = ("id", "request", "status", "created_at", "started_at", "finished_at", "error", "track_ids", "stopping")
+_SAVED = ("id", "request", "status", "created_at", "started_at", "finished_at", "error", "track_ids", "stopping",
+          "requeue")
 
 
 def _job_title(job: Job) -> str:
@@ -115,6 +124,7 @@ class JobManager:
         self._jobs: dict[str, Job] = {}                  # в порядке создания, в нём же и выполняются
         self._lock = threading.Condition()               # уведомляет поток о новой работе
         self._closing = False
+        self._paused = False                             # очередь остановлена: новые песни не начинаются
         self._restore()
         library.on_removed = self.forget_track           # файл удалён — из очереди трек тоже уходит
         library.on_folder_moved = self.folder_moved
@@ -137,7 +147,7 @@ class JobManager:
     # ---- хранение ----
     def _save(self) -> None:
         """Вызывать под блокировкой после каждого изменения, которое должно пережить перезапуск."""
-        data = {"jobs": [j.dump() for j in self._jobs.values() if j.kind == "generate"]}
+        data = {"paused": self._paused, "jobs": [j.dump() for j in self._jobs.values() if j.kind == "generate"]}
         try:
             files.write_text(self._store, json.dumps(data))
         except OSError as exc:   # диск полон или файл занят: очередь работает дальше, запишется со следующим изменением
@@ -145,7 +155,8 @@ class JobManager:
 
     def _restore(self) -> None:
         try:
-            raw = list(json.loads(files.read_text(self._store))["jobs"])   # файл занят — ошибка запуска: иначе очередь затёрлась бы
+            data = json.loads(files.read_text(self._store))   # файл занят — ошибка запуска: иначе очередь затёрлась бы
+            raw = list(data["jobs"])
         except FileNotFoundError:
             return
         except (ValueError, KeyError, TypeError) as exc:
@@ -153,6 +164,7 @@ class JobManager:
             with contextlib.suppress(OSError):
                 self._store.replace(self._store.with_suffix(".bak"))
             return
+        self._paused = data.get("paused") is True
         for item in raw:
             try:
                 job = Job.restore(item, self.library)
@@ -179,9 +191,29 @@ class JobManager:
             return [j.to_dict() for j in reversed(self._jobs.values()) if not (j.kind == "load" and j.status == "done")]
 
     def pending(self) -> bool:
-        """Есть ли ожидающие задачи."""
+        """Есть ли задачи, которые пойдут в работу без участия пользователя."""
         with self._lock:
-            return any(j.status == "queued" for j in self._jobs.values())
+            return self._ready() is not None
+
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    def pause(self, finish_current: bool) -> None:
+        """Останавливает очередь: после текущей песни (finish_current) или сразу — тогда она вернётся в очередь и начнётся заново."""
+        with self._lock:
+            self._paused = True
+            job = next((j for j in self._jobs.values() if j.status == "running" and j.kind == "generate"), None)
+            if job and not finish_current and not job.stopping:
+                job.requeue, job.stage = True, "Останавливаю…"
+                self.engine.request_cancel()
+            self._save()
+
+    def resume(self) -> None:
+        with self._lock:
+            self._paused = False
+            self._save()
+            self._lock.notify_all()
 
     def cancel(self, job_id: str) -> str | None:
         """Отменяет задачу в очереди, останавливает выполняющуюся или убирает завершённую из списка.
@@ -199,7 +231,7 @@ class JobManager:
             elif job.status == "running":
                 if job.kind != "generate":
                     return None   # загрузку модели прерывать нельзя
-                job.stopping, job.stage = True, "Останавливаю…"
+                job.stopping, job.requeue, job.stage = True, False, "Останавливаю…"
                 self.engine.request_cancel()
                 action = "stopping"
             else:
@@ -254,12 +286,15 @@ class JobManager:
             del self._jobs[job_id]
 
     # ---- worker ----
+    def _ready(self) -> Job | None:
+        """Следующая задача. Остановленная очередь не держит загрузку модели: её просят отдельно, в настройках."""
+        return next((j for j in self._jobs.values() if j.status == "queued" and (not self._paused or j.kind == "load")), None)
+
     def _next(self) -> Job | None:
         """Ждёт и берёт следующую задачу; None — сервер выключается."""
         with self._lock:
             while not self._closing:
-                job = next((j for j in self._jobs.values() if j.status == "queued"), None)
-                if job:
+                if job := self._ready():
                     self.engine.reset_cancel()
                     job.status, job.started_at, job.stage = "running", time.time(), "Запуск…"
                     self._save()
@@ -271,7 +306,7 @@ class JobManager:
         while job := self._next():
             def progress(value: float, desc: str, _job: Job = job) -> None:
                 _job.progress = max(_job.progress, min(1.0, value))
-                if not _job.stopping:
+                if not (_job.stopping or _job.requeue):
                     _job.stage = desc
 
             status, error = "done", None
@@ -286,6 +321,11 @@ class JobManager:
                 logger.error("Задача {} упала: {}\n{}", job.id, exc, traceback.format_exc())
                 status, error = "error", str(exc) or type(exc).__name__
             with self._lock:
+                if status == "cancelled" and job.requeue:
+                    job.reset()
+                    self._save()
+                    continue
+                job.requeue = False
                 if self._closing and status != "done" and not job.stopping:
                     status, error, job.started_at = "interrupted", None, None
                 job.set_status(status)

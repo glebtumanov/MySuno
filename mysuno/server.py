@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import threading
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -254,7 +255,17 @@ def generate(body: GenerateRequest):
 @app.get("/api/jobs")
 def list_jobs():
     """Очередь; library_revision растёт при любом изменении архива, в том числе на диске."""
-    return {"jobs": jobs.list(), "engine": engine.status(), "library_revision": library.revision}
+    return {"jobs": jobs.list(), "paused": jobs.paused, "engine": engine.status(), "library_revision": library.revision}
+
+
+@app.post("/api/queue/{action}")
+def control_queue(action: Literal["stop", "finish", "resume"]):
+    """stop — остановить сразу, finish — доделать текущую песню и остановиться, resume — возобновить."""
+    if action == "resume":
+        jobs.resume()
+    else:
+        jobs.pause(finish_current=action == "finish")
+    return {"ok": True, "paused": jobs.paused}
 
 
 @app.delete("/api/jobs/{job_id}")

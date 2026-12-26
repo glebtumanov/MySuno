@@ -160,7 +160,7 @@ class QueueTest(unittest.TestCase):
         manager.close()
         self.library.tracks.clear()                        # файлы удалили, пока программа не работала
         self.assertEqual(self.server().list(), [])
-        self.assertEqual(json.loads(self.store.read_text("utf-8")), {"jobs": []})
+        self.assertEqual(json.loads(self.store.read_text("utf-8"))["jobs"], [])
         self.assertTrue(b["track_ids"])
 
     def test_history_limit_spares_unheard(self):
@@ -208,6 +208,68 @@ class QueueTest(unittest.TestCase):
                 pass
             self.assertEqual(manager.cancel(job_id), "stopping")
             self.wait(manager, job_id, "cancelled")
+
+    def test_finish_current_and_stop(self):
+        manager = self.server()
+        a, b = manager.submit({"title": "А"}).id, manager.submit({"title": "Б"}).id
+        self.wait(manager, a, "running")
+        manager.pause(finish_current=True)
+        manager.engine.finish.set()
+        self.wait(manager, a, "done")
+        time.sleep(0.05)
+        self.assertEqual((self.job(manager, b)["status"], manager.engine.seen, manager.pending()), ("queued", ["А"], False))
+        manager.resume()
+        self.wait(manager, b, "done")
+
+    def test_stop_returns_the_song_to_its_place(self):
+        manager = self.server()
+        a, b = manager.submit({"title": "А"}).id, manager.submit({"title": "Б"}).id
+        self.wait(manager, a, "running")
+        manager.pause(finish_current=False)
+        job = self.wait(manager, a, "queued")
+        self.assertEqual((job["progress"], job["elapsed"], job["stage"]), (0, 0, "В очереди"))
+        manager.engine.finish.set()
+        manager.resume()
+        self.wait(manager, b, "done")
+        self.assertEqual(manager.engine.seen, ["А", "А", "Б"])
+
+    def test_cancel_wins_over_queue_stop(self):
+        for stop_first in (True, False):
+            manager = self.server()
+            job_id = manager.submit({"title": "x"}).id
+            self.wait(manager, job_id, "running")
+            with manager._lock:       # обе кнопки — раньше, чем генерация успеет остановиться
+                actions = [lambda: manager.pause(finish_current=False), lambda: manager.cancel(job_id)]
+                for action in actions if stop_first else reversed(actions):
+                    action()
+            self.wait(manager, job_id, "cancelled")
+            manager.resume()
+
+    def test_stopped_queue_survives_restart(self):
+        first = self.server()
+        a = first.submit({"title": "А"}).id
+        self.wait(first, a, "running")
+        first.pause(finish_current=False)
+        self.wait(first, a, "queued")
+        first.close()
+        second = self.server()
+        second.engine.finish.set()
+        b = second.submit({"title": "Б"}).id
+        load = second.submit({}, kind="load")              # модель загрузить можно и при остановленной очереди
+        second.engine.ensure_loaded = lambda *_: None
+        deadline = time.time() + 5
+        while load.status != "done" and time.time() < deadline:
+            time.sleep(0.005)
+        self.assertEqual((load.status, second.paused, second.engine.seen), ("done", True, []))
+        second.resume()
+        self.wait(second, b, "done")
+        self.assertEqual(second.engine.seen, ["А", "Б"])
+
+    def test_killed_while_stopping_the_queue(self):
+        self.store.write_text(json.dumps({"paused": True, "jobs": [
+            {"id": "a" * 12, "request": {"title": "x"}, "status": "running", "requeue": True}]}), "utf-8")
+        manager = self.server(start=False)
+        self.assertEqual((manager.list()[0]["status"], manager.paused), ("queued", True))
 
     def test_failed_save_does_not_stop_the_queue(self):
         manager = self.server()
