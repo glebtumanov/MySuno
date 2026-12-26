@@ -173,7 +173,7 @@ class SameAsFormTests(unittest.TestCase):
         self.assertEqual(options("f-flashLang"), list(song_file.LANGUAGES))
         self.assertEqual(set(options("f-meter")), set(song_file.CHOICES["timesignature"].values()))
         counts = re.search(r'<select id="f-count">(.*?)</select>', HTML, re.S)[1]
-        self.assertEqual([int(n) for n in re.findall(r"<option>(\d+)", counts)], list(song_file.COUNTS))
+        self.assertEqual([int(n) for n in re.findall(r"<option(?: selected)?>(\d+)", counts)], list(song_file.COUNTS))
 
     def test_every_value_is_accepted_by_generation(self):
         from mysuno.server import GenerateRequest

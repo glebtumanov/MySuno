@@ -663,7 +663,7 @@ let formUndo = null;   // форма до сброса или загрузки J
 /* Всё содержимое формы как набрано: текст песни виден и при «Без вокала» */
 const formSnapshot = () => ({ ...createFormState(), title: $("#f-title").value, lyrics: $("#f-lyrics").value, count: $("#f-count").value });
 
-function fillForm(form, { count = "1", loaded = null } = {}) {
+function fillForm(form, { count = $("#f-count [selected]").value, loaded = null } = {}) {
   formUndo = null;
   for (const el of $$("#genForm .adv-grid input[type=range], #f-seed")) el.value = el.defaultValue;
   $("#f-count").value = count;   // до applyRequestToForm: от числа композиций зависит оценка времени
@@ -774,6 +774,7 @@ function loadTrack(t) {
   const cut = old && (t.caption || "").length > 400, exact = !cut && !isForeign(t);
   if (exact) Object.assign(req, { seed: t.seed ?? ace.seed, batch: 1 }, old ? { duration_mode: "exact", fade_end: false } : {});
   else Object.assign(req, { seed: null, bpm: posNum(req.bpm) || posNum(ace.bpm), keyscale: realKey(req.keyscale) || realKey(ace.keyscale) });
+  if (exact) $("#f-count").value = "1";   // вторая композиция получила бы другой seed
   if (isForeign(t)) req.steps = null;
   applyRequestToForm({
     ...req, vocal: req.instrumental ? "none" : req.vocal, keyscale: realKey(req.keyscale),
