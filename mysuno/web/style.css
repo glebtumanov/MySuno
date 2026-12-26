@@ -364,7 +364,7 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
 .fold-head b { flex: 0 0 auto; }
 .fold.collapsed .fold-chev { transform: none; }
 .fold-sum { display: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; color: var(--accent-2); }
-.fold.collapsed .fold-sum { display: block; }
+.fold.collapsed .fold-sum, .fold-sum.always { display: block; }
 .fold-sum.none { color: var(--muted); }
 .fold.collapsed { margin-bottom: 10px; }
 

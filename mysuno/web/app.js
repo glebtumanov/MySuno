@@ -315,7 +315,8 @@ $("#f-genreLine").addEventListener("click", (e) => {
 });
 
 /* ===================== сворачиваемые поля ===================== */
-/* .fold[data-fold] — заголовок сворачивает тело; состояние запоминается; в свёрнутом виде .fold-sum показывает выбор */
+/* .fold[data-fold] — заголовок сворачивает тело; состояние запоминается; в свёрнутом виде .fold-sum показывает выбор
+   (.always — и в развёрнутом: длительность видна, пока двигают ползунок) */
 function initFolds() {
   $$(".fold").forEach((f) => {
     let collapsed = false;
@@ -397,6 +398,7 @@ function syncChips() {
   renderGenreLine();
   $$("#moodChips .chip").forEach((c) => c.classList.toggle("on", S.moods.has(c.dataset.id)));
   $$("#vocalSeg button").forEach((b) => b.classList.toggle("on", b.dataset.id === S.vocal));
+  $("#vocalSum").textContent = S.presets.vocals.find((v) => v.id === S.vocal)?.label ?? "";
   syncVoice();
   $("#f-lyrics").disabled = S.vocal === "none";
   fitForm();
@@ -413,6 +415,7 @@ function syncQuality() {
   const n = Number($("#f-batch").value), match = Object.keys(QUALITY).find((k) => QUALITY[k].batch === n);
   $$("#qualitySeg button").forEach((b) => b.classList.toggle("on", b.dataset.q === match));
   $("#qualityHint").textContent = match ? QUALITY[match].hint : "";
+  $("#qualitySum").textContent = match ? $(`#qualitySeg [data-q="${match}"]`).textContent : `вариантов: ${n}`;
 }
 
 function initCreate() {
