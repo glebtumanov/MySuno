@@ -655,13 +655,13 @@ function applyRequestToForm(req) {
 
 /* ===== сброс формы «Создать» ===== */
 const FORM_DEFAULTS = { batch: QUALITY.good.batch, folder: "" };   // остальное applyRequestToForm подставляет само
-let resetUndo = null;   // форма до сброса и сразу после него: вернуть можно, пока в пустой форме ничего не изменили
+let formUndo = null;   // форма до сброса или загрузки JSON и сразу после: вернуть можно, пока в ней ничего не изменили
 
 /* Всё содержимое формы как набрано: текст песни виден и при «Без вокала» */
 const formSnapshot = () => ({ ...createFormState(), title: $("#f-title").value, lyrics: $("#f-lyrics").value, count: $("#f-count").value });
 
 function fillForm(form, { count = "1", loaded = null } = {}) {
-  resetUndo = null;
+  formUndo = null;
   for (const el of $$("#genForm .adv-grid input[type=range], #f-seed")) el.value = el.defaultValue;
   $("#f-count").value = count;   // до applyRequestToForm: от числа композиций зависит оценка времени
   applyRequestToForm(form);
@@ -671,21 +671,84 @@ function fillForm(form, { count = "1", loaded = null } = {}) {
   saveAdv();
 }
 
-function hideStaleUndo() {
-  if (resetUndo && JSON.stringify(formSnapshot()) !== resetUndo.after) resetUndo = null;
-  $("#f-resetUndo").hidden = !resetUndo;
+/* Заменяет содержимое формы так, чтобы его можно было вернуть. После сброса возвращать нечего, кроме того, что было до него */
+function replaceForm(form, opts = {}, empty = false) {
+  const { count, ...now } = formSnapshot(), box = $("#f-loaded");
+  const before = formUndo?.empty ? formUndo.before : { form: now, count, loaded: box.hidden ? null : $(".lf-text", box).innerHTML };
+  fillForm(form, opts);
+  formUndo = { before, empty, after: JSON.stringify(formSnapshot()) };
+  hideStaleUndo();
 }
 
-$("#f-reset").addEventListener("click", () => {
-  if (resetUndo) return;   // форма уже пустая: повторный щелчок не должен затереть то, что можно вернуть
-  const { count, ...form } = formSnapshot(), box = $("#f-loaded");
-  const before = { form, count, loaded: box.hidden ? null : $(".lf-text", box).innerHTML };
-  fillForm(FORM_DEFAULTS);
-  resetUndo = { before, after: JSON.stringify(formSnapshot()) };
-  hideStaleUndo();
+function hideStaleUndo() {
+  if (formUndo && JSON.stringify(formSnapshot()) !== formUndo.after) formUndo = null;
+  $("#f-undo").hidden = !formUndo;
+}
+
+$("#f-reset").addEventListener("click", () => replaceForm(FORM_DEFAULTS, {}, true));
+$("#f-undo").addEventListener("click", () => {
+  if (formUndo) fillForm(formUndo.before.form, formUndo.before);
 });
-$("#f-resetUndo").addEventListener("click", () => {
-  if (resetUndo) fillForm(resetUndo.before.form, resetUndo.before);
+
+/* ===== параметры песни в JSON: выгрузка и загрузка (как писать такой файл — docs/song-json.md) ===== */
+$("#f-export").addEventListener("click", () => {
+  const { prompt_text, rank, count, ...form } = formSnapshot();   // prompt_text и rank выводятся из остального
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify({ ...form, count: Number(count) }, null, 2) + "\n"], { type: "application/json" }));
+  link.download = `${form.title.replace(/[\\/:*?"<>|\s]+/g, " ").trim() || "Песня"}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+});
+
+/* Чего в файле нет, то становится значением по умолчанию. Кроме числа вариантов и композиций, формата и папки: они не о самой
+   песне и остаются как в форме */
+function loadSong({ form: song, notes }) {
+  const { batch, format, folder, count } = formSnapshot();
+  const { count: newCount = count, ...form } = { batch, format, folder, ...song };
+  replaceForm(form, { count: String(newCount), loaded: `<div>Загружены параметры из JSON${form.title ? `: «${esc(form.title)}»` : ""}</div>`
+    + notes.map((n) => `<div>⚠ ${esc(n)}</div>`).join("") });
+  scheduleUiSave();
+}
+
+$("#f-import").addEventListener("click", () => {
+  const dlg = document.createElement("dialog");
+  dlg.innerHTML = `<form class="dlg json">
+    <h3>Загрузить параметры из JSON</h3>
+    <p>Вставьте текст или выберите файл. Содержимое формы заменится, вернуть его можно кнопкой «Вернуть». Число вариантов и композиций, формат и папка останутся как есть, если их нет в файле.</p>
+    <textarea spellcheck="false" placeholder='{ "title": "…", "genres": ["rock"], "lyrics": "…" }'></textarea>
+    <input type="file" accept=".json,.txt,application/json" hidden>
+    <span class="form-msg err"></span>
+    <div class="form-actions">
+      <button type="submit" class="btn primary">Загрузить</button>
+      <button type="button" class="btn dlg-file">Выбрать файл…</button>
+      <button type="button" class="btn dlg-cancel">Отмена</button>
+    </div></form>`;
+  document.body.appendChild(dlg);
+  const area = $("textarea", dlg), file = $("input", dlg), msg = $(".form-msg", dlg), ok = $("[type=submit]", dlg);
+  const close = () => { try { dlg.close(); } catch { /* уже закрыт */ } dlg.remove(); };
+  const load = async () => {
+    if (ok.disabled) return;   // уже загружается
+    msg.textContent = "";
+    if (!area.value.trim()) { msg.textContent = "Вставьте текст или выберите файл"; return; }
+    ok.disabled = true;
+    try {
+      const song = await api("/song-file", { method: "POST", body: { text: area.value } });
+      if (dlg.isConnected) { loadSong(song); close(); }   // иначе за это время нажали «Отмена»
+    } catch (err) { msg.textContent = err.message; }
+    ok.disabled = false;
+  };
+  $("form", dlg).addEventListener("submit", (e) => { e.preventDefault(); load(); });
+  $(".dlg-file", dlg).addEventListener("click", () => file.click());
+  file.addEventListener("change", async () => {
+    if (!file.files[0]) return;
+    area.value = await file.files[0].text();   // при ошибке текст можно поправить прямо здесь
+    file.value = "";                           // тот же файл можно выбрать ещё раз
+    load();
+  });
+  $(".dlg-cancel", dlg).addEventListener("click", close);
+  dlg.addEventListener("cancel", (e) => { if (e.target === dlg) { e.preventDefault(); close(); } });   // отмена выбора файла тоже всплывает сюда
+  dlg.showModal();
+  area.focus();
 });
 
 /* ===================== трек → редактор со всеми параметрами ===================== */

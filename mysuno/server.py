@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from pydantic import BaseModel, Field
 
-from . import __version__, caption, config, files, flash, presets, streaming, translate
+from . import __version__, caption, config, files, flash, presets, song_file, streaming, translate
 from . import lyrics as lyrics_tools
 from .engine import MAX_BATCH, get_engine
 from .hardware import hardware
@@ -204,6 +204,21 @@ class CaptionBody(BaseModel):
 def measure_caption(body: CaptionBody):
     """Итоговое описание для модели: сколько токенов оно займёт и что не поместится."""
     return caption.measure(body.model_dump(), config.load_settings())
+
+
+class SongFileBody(BaseModel):
+    text: str
+
+
+@app.post("/api/song-file")
+def read_song_file(body: SongFileBody):
+    """Текст JSON с параметрами песни → значения формы и замечания к ним."""
+    folders = [f["path"] for f in library.list_folders()["folders"]]
+    try:
+        form, notes = song_file.read(body.text, config.load_settings()["max_duration"], folders)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"form": form, "notes": notes}
 
 
 # ------------------------------------------------------------------ генерация

@@ -147,7 +147,7 @@ VOICES: list[tuple[str, str, bool, list[tuple[str, str, str, str]]]] = [
         ("robot", "Робот / автотюн", "robotic auto-tuned vocals", ""),
     ]),
 ]
-_VOICE_SEX = {"male": "m", "female": "f"}          # у остальных типов вокала подходят любые характеристики
+VOICE_SEX = {"male": "m", "female": "f"}          # у остальных типов вокала подходят любые характеристики
 NO_VOICE_TRAITS = frozenset({"none"})              # инструментал: описывать голос незачем
 
 
@@ -158,7 +158,7 @@ def voice_tags(vocal: str, voice: list[str]) -> str:
     """
     if vocal in NO_VOICE_TRAITS:
         return ""
-    sex, chosen = _VOICE_SEX.get(vocal, ""), {}
+    sex, chosen = VOICE_SEX.get(vocal, ""), {}
     for group, _, many, items in VOICES:
         fits = [tags for i, _, tags, only in items if i in voice and not (sex and only and only != sex)]
         chosen[group] = fits if many else fits[:1]
