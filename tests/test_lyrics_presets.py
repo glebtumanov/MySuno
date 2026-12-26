@@ -12,6 +12,17 @@ class LyricsTests(unittest.TestCase):
         self.assertIn("[Bridge]", text)
         self.assertNotIn("Куплет", text)
 
+    def test_tag_details_keep_their_form(self):
+        for raw, want in (("[Куплет 6 — whispered]", "[Verse 6 - whispered]"), ("[Припев: Male & Female Duet]", "[Chorus: Male & Female Duet]"),
+                          ("[Pre-Chorus - Snare Build]", "[Pre-Chorus - Snare Build]"), ("[Предприпев]", "[Pre-Chorus]"),
+                          ("[Verse 1 - Half-Time, Low-Fi]", "[Verse 1 - Half-Time, Low-Fi]")):
+            self.assertEqual(lyrics.normalize(raw + "\nстрока песни")[0].split("\n")[0], want)
+
+    def test_remarks_in_round_brackets_and_digits(self):
+        _, warns = lyrics.normalize("[Intro]\n(гитара звучит, как сквозняк по подъезду)\n\n[Verse]\n(На грани света!)\nМне 25 лет")
+        self.assertEqual(sum("бэк-вокалом" in w for w in warns), 1)
+        self.assertTrue(any("Цифры" in w for w in warns))
+
     def test_unknown_tags_are_untouched(self):
         text, _ = lyrics.normalize("[raspy vocal]\nПривет мир")
         self.assertIn("[raspy vocal]", text)

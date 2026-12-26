@@ -1,6 +1,8 @@
 """Словарь жанров, настроений и типов вокала: русская подпись → английские теги для ACE-Step."""
 from __future__ import annotations
 
+from . import lyric_guide
+
 # (id, подпись в UI, английские теги)
 GENRES: list[tuple[str, str, str]] = [
     ("pop", "Pop", "pop, catchy melody"),
@@ -102,6 +104,10 @@ MOODS: list[tuple[str, str, str]] = [
     ("dark", "Мрачное", "dark, moody"),
     ("dreamy", "Мечтательное", "dreamy, ethereal"),
     ("nostalgic", "Ностальгическое", "nostalgic, warm"),
+    ("atmospheric", "Атмосферное", "atmospheric, spacious"),
+    ("mystical", "Мистическое", "mystical, mysterious"),
+    ("sublime", "Возвышенное", "sublime, majestic, uplifting"),
+    ("ethereal", "Неземное", "ethereal, airy, otherworldly"),
 ]
 
 # id → (подпись, теги, инструментал)
@@ -115,6 +121,68 @@ VOCALS: list[tuple[str, str, str, bool]] = [
     ("none", "Без вокала", "", True),
 ]
 
+# Характеристики голоса: группа → (подпись, можно ли выбрать несколько, [(id, подпись, теги, кому подходит)]).
+# Слова взяты из описаний, на которых училась Flash (acemusic/data/examples.json): hoarse, raspy, breathy, belted…
+# Регистр модель соблюдает слабо (scripts/flash_voice_lab.py, 3 seed): «бас» ~103 Гц, «тенор» ~141 Гц при разбросе между seed
+# до ±40 Гц. Формулировки авторов («deep low male vocals») и теги разделов не точнее — слова ниже дали самый ровный результат.
+# «Кому подходит» — m, f или пусто (любой голос): мужской бас женским вокалом не споёт.
+VOICES: list[tuple[str, str, bool, list[tuple[str, str, str, str]]]] = [
+    ("register", "Регистр", False, [
+        ("bass", "Бас", "very deep bass voice", "m"),
+        ("baritone", "Баритон", "rich low baritone voice", "m"),
+        ("tenor", "Тенор", "high tenor voice", "m"),
+        ("contralto", "Контральто", "deep low contralto voice", "f"),
+        ("mezzo", "Меццо-сопрано", "mezzo-soprano voice", "f"),
+        ("soprano", "Сопрано", "high soprano voice", "f"),
+    ]),
+    ("age", "Возраст", False, [
+        ("young", "Молодой", "young youthful voice", ""),
+        ("mature", "Зрелый", "mature voice", ""),
+        ("old", "Пожилой", "old aged weathered voice", ""),
+    ]),
+    ("timbre", "Тембр", True, [
+        ("hoarse", "Хриплый", "hoarse raspy", ""),
+        ("gritty", "С надрывом", "gritty", ""),
+        ("smoky", "Прокуренный", "smoky husky", ""),
+        ("thin", "Тонкий", "thin light", ""),
+        ("deep", "Глубокий", "deep resonant", ""),
+        ("warm", "Тёплый", "warm", ""),
+        ("clear", "Звонкий", "bright clear", ""),
+        ("velvet", "Бархатный", "smooth velvety", ""),
+        ("breathy", "С придыханием", "breathy airy", ""),
+        ("nasal", "Гнусавый", "nasal", ""),
+    ]),
+    ("manner", "Манера", True, [
+        ("whisper", "Шёпот", "whispered vocals", ""),
+        ("soft", "Нежно", "soft gentle intimate singing", ""),
+        ("power", "Мощно", "powerful belted vocals", ""),
+        ("falsetto", "Фальцет", "falsetto", ""),
+        ("soulful", "Душевно", "soulful emotional delivery", ""),
+        ("opera", "Оперно", "operatic singing", ""),
+        ("rap", "Речитатив", "rhythmic rap delivery", ""),
+        ("spoken", "Говорит", "spoken word delivery", ""),
+        ("scream", "Крик / гроул", "aggressive screamed and growled vocals", ""),
+        ("robot", "Робот / автотюн", "robotic auto-tuned vocals", ""),
+    ]),
+]
+_VOICE_SEX = {"male": "m", "female": "f"}          # у остальных типов вокала подходят любые характеристики
+NO_VOICE_TRAITS = frozenset({"none"})              # инструментал: описывать голос незачем
+
+
+def voice_tags(vocal: str, voice: list[str]) -> str:
+    """Характеристики голоса одной фразой: «hoarse raspy, warm, very deep bass voice, whispered vocals».
+
+    Чужое полу и лишнее в группе с одним выбором отбрасывается: противоречия модель решает по-своему.
+    """
+    if vocal in NO_VOICE_TRAITS:
+        return ""
+    sex, chosen = _VOICE_SEX.get(vocal, ""), {}
+    for group, _, many, items in VOICES:
+        fits = [tags for i, _, tags, only in items if i in voice and not (sex and only and only != sex)]
+        chosen[group] = fits if many else fits[:1]
+    return ", ".join(t for group in ("timbre", "age", "register", "manner") for t in chosen[group])
+
+
 _GENRE_TAGS = {g[0]: g[2] for g in GENRES}
 _MOOD_TAGS = {m[0]: m[2] for m in MOODS}
 _VOCAL = {v[0]: v for v in VOCALS}
@@ -124,7 +192,7 @@ CAPTION_LIMIT = 500
 # ACE-Step: «модель плохо разрешает конфликты» между стилями/настроениями — подсказываем пользователю заранее.
 MOOD_CONFLICTS: list[tuple[str, str]] = [
     ("sad", "happy"), ("dark", "happy"), ("calm", "energetic"), ("calm", "epic"),
-    ("dreamy", "energetic"), ("sad", "energetic"),
+    ("dreamy", "energetic"), ("sad", "energetic"), ("ethereal", "energetic"),
 ]
 _HEAVY = ["metal", "hardrock", "punk", "grunge", "dnb", "dubstep", "trap", "edm"]
 GENRE_CONFLICTS: list[tuple[str, str]] = (
@@ -142,6 +210,10 @@ def presets_payload() -> dict:
         "genres": [{"id": i, "label": l, "alias": GENRE_ALIASES.get(i, "")} for i, l, _ in GENRES],
         "moods": [{"id": i, "label": l} for i, l, _ in MOODS],
         "vocals": [{"id": i, "label": l, "instrumental": inst} for i, l, _, inst in VOCALS],
+        "voices": [{"id": g, "label": label, "many": many,
+                    "items": [{"id": i, "label": l, "only": only} for i, l, _, only in items]}
+                   for g, label, many, items in VOICES],
+        "guide": lyric_guide.payload(),
         "conflicts": {"genres": GENRE_CONFLICTS, "moods": MOOD_CONFLICTS, "max_genres": MAX_GENRES},
     }
 
@@ -172,6 +244,8 @@ def build_caption(
     vocal: str,
     description_en: str = "",
     negative_genres: list[str] | None = None,
+    voice: list[str] | None = None,
+    limit: int = CAPTION_LIMIT,
 ) -> tuple[str, str]:
     """Собирает английский caption и негативный промпт для LM.
 
@@ -186,12 +260,14 @@ def build_caption(
     vocal_tags = _VOCAL.get(vocal, _VOCAL["auto"])[2]
     if vocal_tags:
         parts.append(vocal_tags)
+    if traits := voice_tags(vocal, voice or []):
+        parts.append(traits)
     if description_en.strip():
         parts.append(description_en.strip())
 
     caption = ", ".join(parts)
-    if len(caption) > CAPTION_LIMIT:
-        caption = caption[:CAPTION_LIMIT].rsplit(",", 1)[0]
+    if len(caption) > limit:
+        caption = caption[:limit].rsplit(",", 1)[0]
 
     if negatives:
         negative = ", ".join(_GENRE_TAGS[g].split(",")[0].strip() for g in negatives)

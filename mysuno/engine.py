@@ -5,6 +5,7 @@ import contextlib
 import gc
 import os
 import random
+import re
 import shutil
 import threading
 import time
@@ -13,8 +14,9 @@ from typing import Any, Callable
 
 from loguru import logger
 
-from . import config, flash, flash_wsl, presets, translate
-from .audio import convert_to_mp3, use_soundfile_in_torchaudio
+from . import caption as captions
+from . import config, ending, flash, flash_wsl, presets, sung
+from .audio import convert_to_mp3, finish_file, use_soundfile_in_torchaudio
 
 ProgressCb = Callable[[float, str], None]
 
@@ -746,12 +748,58 @@ class AceEngine:
             gc.collect()
             torch.cuda.empty_cache()
 
+    def _finish_words(self, result: dict[str, Any], lyrics: str, options: dict[str, Any], out_dir: Path,
+                      progress: ProgressCb, *, trim: bool) -> tuple[dict[str, Any], Any, dict[str, Any]]:
+        """Песня оборвалась — слушаем, где кончился текст, и исправляем длину. Возвращает (результат, звук, сведения).
+
+        Длина не подошла (текст не допет, пошёл второй круг, обрыв на последнем слове) — песня пересчитывается один раз,
+        с длиной sung.better_length. Если второй круг остался и после этого, он отрезается (trim). Спокойно закончившиеся песни не проверяются: это стоило бы 5 с на каждую.
+        """
+        from . import quality
+
+        def listen(audio: Any) -> sung.Sung | None:
+            russian = bool(re.search("[а-яё]", lyrics, re.IGNORECASE))
+            return sung.follow(lyrics, quality.heard(audio, 48000, device=self._scorer_device(), language="ru" if russian else None))
+
+        audio, info = result["audio"], {}
+        if not ending.inspect(audio, 48000)["abrupt"] or not quality.whisper_ready():
+            return result, audio, info
+        try:
+            progress(0.97, "Проверяю, допет ли текст…")
+            state = listen(audio)
+            length = len(audio) / 48000
+            if state and (target := sung.better_length(state, length)):
+                target = min(target, options["max_duration"])
+                if abs(target - length) > 5:
+                    logger.info("Прозвучало {:.0%} текста, конец слов {:.0f} с из {:.0f}, второй круг: {} — пересчитываю на {:.0f} с",
+                                state.share, state.end, length, state.repeat, target)
+                    again = self.flash.generate({**options, "target": target}, out_dir, cancelled=self._cancel,
+                                                progress=lambda v, d: progress(v, f"Подбираю длину под текст · {d}"))
+                    self.check_cancel()
+                    if again["audio"] is not None and len(again["audio"]):
+                        quiet = not ending.inspect(again["audio"], 48000)["abrupt"]
+                        better = listen(again["audio"])
+                        if better and sung.merit(better, len(again["audio"]) / 48000, quiet) > sung.merit(state, length, False):
+                            result, audio, state = again, again["audio"], better
+                            info["extended" if target > length else "shortened"] = round(length)
+            if state:
+                info.update(sung=state.share, words_end=round(state.end, 1))
+                stop = sung.ending_at(state) if trim and state.complete and ending.inspect(audio, 48000)["abrupt"] else None
+                if stop:
+                    info["trimmed"] = round(len(audio) / 48000 - stop, 1)
+                    audio = audio[:int(stop * 48000)]
+        except Exception as exc:  # noqa: BLE001 — проверка необязательна, готовую песню терять нельзя
+            self.check_cancel()
+            logger.warning("Не удалось проверить конец текста: {}", exc)
+        return result, audio, info
+
     def _generate_flash(self, req: dict[str, Any], settings: dict[str, Any], progress: ProgressCb,
                         out_dir: Path, safe: bool) -> dict[str, Any]:
         """Генерация на ACE Music V1 Flash. Варианты делаются по одному, у каждого свой seed (все воспроизводимы).
 
         Модель сама строит план песни по описанию, поэтому ручки ACE-Step (guidance, сэмплер, температура LM,
-        исключение жанров) к ней не относятся; действуют длительность, BPM, тональность, seed и число шагов.
+        исключение жанров) к ней не относятся; свои параметры Flash — flash.request_options. Длительность — пожелание:
+        окончательную длину выбирает flash.fit_duration по тому, сколько нужно тексту.
         """
         from types import SimpleNamespace
 
@@ -759,21 +807,12 @@ class AceEngine:
             t0 = time.time()
             stages: dict[str, float] = {}
             progress(0.01, "Подготовка запроса…")
-            prompt = (req.get("prompt") or "").strip()
-            description_en = translate.ru_to_en(prompt) if settings.get("translate", True) else prompt
+            caption, negative, description_en = captions.compose(req, settings, captions.FLASH.chars)
             stages["translate"] = round(time.time() - t0, 2)
-            caption, negative = presets.build_caption(
-                req.get("genres") or [], req.get("moods") or [], req.get("vocal") or "auto",
-                description_en, req.get("negative_genres") or [],
-            )
             instrumental = presets.is_instrumental(req.get("vocal") or "auto") or bool(req.get("instrumental"))
-            if not caption:
-                caption = "instrumental music" if instrumental else "music"
-            elif instrumental and "instrumental" not in caption.lower():
-                caption += ", instrumental"
+            caption = captions.for_flash(caption, instrumental)
             self.ensure_loaded(settings, progress, safe=safe or self._safe_mode)
 
-            duration = float(req.get("duration", 60))
             language = req.get("vocal_language") or "ru"
             lyrics, lm_sample = (req.get("lyrics") or "").strip(), {}
             if instrumental:
@@ -790,7 +829,7 @@ class AceEngine:
             seed = req.get("seed")
             user_random = seed is None or int(seed) < 0
             options = {
-                "caption": caption, "lyrics": lyrics, "duration": duration, "abc": False,
+                "caption": caption, "lyrics": lyrics, **flash.request_options(req, settings),
                 "bpm": req.get("bpm") or lm_sample.get("bpm") or None,
                 "keyscale": flash.key_name(req.get("keyscale") or lm_sample.get("keyscale") or ""),
                 "steps": min(int(req["steps"]), flash.MAX_STEPS) if req.get("steps") else None,
@@ -824,13 +863,26 @@ class AceEngine:
                     attempt += 1
                     retries_used += 1
                     logger.warning("Брак: {} — перегенерирую ({}/{})", reason, attempt, retries)
+                natural, words = result.get("natural"), {}
+                if options["flexible"] and not instrumental:
+                    result, audio, words = self._finish_words(
+                        result, lyrics, {**options, "seed": track_seed}, out_dir / f"session-{i}-longer", cb,
+                        trim=bool(req.get("fade_end", True)))
+                tail = {**ending.inspect(audio, 48000), "cut": result.get("cut", False), **words}
+                if req.get("fade_end", True):
+                    audio, tail = ending.finish(audio, 48000, cut=result.get("cut", False))
+                    tail.update(words)
                 path = out_dir / f"flash-{i}.{out_format}"
                 flash.save(audio, path)
-                meta = result["metadata"]
+                meta, used = result["metadata"], result["options"]
                 tracks.append({
                     "path": str(path), "seed": track_seed, "duration": round(len(audio) / 48000, 2),
-                    "ace": _jsonable({**{k: v for k, v in result["options"].items() if k != "sampling"},
-                                      "inference_steps": result["options"].get("steps"), "vocal_language": language,
+                    "ace": _jsonable({**{k: v for k, v in used.items() if k not in ("sampling", "max_duration")},
+                                      "music_sampling": (used.get("sampling") or {}).get("music"),
+                                      # пожелание, оценка модели по тексту, длина в плане; конец: оборван ли, затухание
+                                      "duration": meta.get("duration"), "duration_wanted": req.get("duration"),
+                                      "duration_natural": natural, "ending": tail,
+                                      "inference_steps": used.get("steps"), "vocal_language": language,
                                       "loops": self.plan["flash_loops"], "engine": self.plan["flash_engine"],
                                       "bpm": meta.get("bpm"), "keyscale": meta.get("keyscale"),
                                       "timesignature": meta.get("timesignature")}),
@@ -838,6 +890,10 @@ class AceEngine:
                                    "out_format": out_format, "lm_sample": _jsonable(lm_sample),
                                    "settings": _jsonable(settings)},
                 })
+            if not rank_mode:
+                from . import quality
+
+                quality.release_whisper()
             stages["generate_music"] = round(time.time() - t_gen, 2)
             stages["noise_retries"] = retries_used
 
@@ -865,13 +921,8 @@ class AceEngine:
             t0 = time.time()
             stages: dict[str, float] = {}
             progress(0.01, "Подготовка запроса…")
-            prompt = (req.get("prompt") or "").strip()
-            description_en = translate.ru_to_en(prompt) if settings.get("translate", True) else prompt
+            caption, negative, description_en = captions.compose(req, settings, captions.ACE.chars)
             stages["translate"] = round(time.time() - t0, 2)
-            caption, negative = presets.build_caption(
-                req.get("genres") or [], req.get("moods") or [], req.get("vocal") or "auto",
-                description_en, req.get("negative_genres") or [],
-            )
             if not caption:
                 caption = "instrumental music" if presets.is_instrumental(req.get("vocal", "")) else "music"
 
@@ -915,7 +966,7 @@ class AceEngine:
             extra: dict[str, Any] = {}
             for key, attr in (("adg", "use_adg"), ("lm_top_p", "lm_top_p"), ("lm_top_k", "lm_top_k"),
                               ("cfg_start", "cfg_interval_start"), ("cfg_end", "cfg_interval_end"),
-                              ("infer_method", "infer_method"), ("timesignature", "timesignature"),
+                              ("infer_method", "infer_method"),
                               ("sampler", "sampler_mode"), ("dcw", "dcw_enabled"), ("dcw_scaler", "dcw_scaler"),
                               ("vel_norm", "velocity_norm_threshold"), ("vel_ema", "velocity_ema_factor")):
                 if req.get(key) not in (None, ""):
@@ -954,6 +1005,7 @@ class AceEngine:
                 vocal_language="unknown" if instrumental else language,
                 bpm=int(bpm) if bpm else None,
                 keyscale=req.get("keyscale") or lm_sample.get("keyscale") or "",
+                timesignature=req.get("timesignature") or "",
                 duration=duration,
                 inference_steps=int(steps),
                 guidance_scale=float(req.get("guidance") or 7.0),
@@ -1045,11 +1097,15 @@ class AceEngine:
                 tensor = audio.get("tensor")
                 sr = audio.get("sample_rate") or 48000
                 dur = float(tensor.shape[-1]) / sr if tensor is not None else duration
+                tail = None
+                if req.get("fade_end", True) and not cover:   # длина у ACE-Step задана жёстко: музыка может оборваться
+                    dur, tail = finish_file(Path(audio["path"]), cut=True)
                 tracks.append({
                     "path": audio["path"],
                     "seed": (audio.get("params") or {}).get("seed"),
                     "duration": round(dur, 2),
-                    "ace": _jsonable(audio.get("params") or {}, drop=_ACE_DROP),   # всё, что ушло в ACE для этого трека
+                    # всё, что ушло в ACE для этого трека
+                    "ace": {**_jsonable(audio.get("params") or {}, drop=_ACE_DROP), **({"ending": tail} if tail else {})},
                 })
 
             ranked = False

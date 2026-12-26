@@ -39,6 +39,10 @@
           <button type="button" class="btn" id="lyricsFixBtn" title="Русские теги секций → английские, пустые строки, автоматическая разметка">Подготовить текст</button>
           <span class="hint" id="lyricsWarn"></span>
         </div>
+        <details class="guide" id="lyricGuide">
+          <summary>Теги и символы, которые понимает модель</summary>
+          <div id="lyricGuideBody"></div>
+        </details>
         <p class="hint">Для вокала «Без вокала» поле отключается. Пустое поле + автотекст: LM напишет текст сам,
           но качество у него слабее, чем у вашего собственного.</p>
       </aside>
@@ -61,6 +65,8 @@
           <span>Описание музыки и жанры</span>
           <textarea id="f-prompt" rows="3" maxlength="2000" title="Свободное описание: инструменты, настроение, темп, тема. +Жанр — добавить жанр (с подсказками), -Жанр — исключить"
             placeholder="Например: +Jazz грустная лирическая песня про осенний дождь, фортепиано и струнные&#10;+ — добавить жанр, - — исключить жанр"></textarea>
+          <div class="token-count" id="f-tokens" hidden><span class="token-bar"><i></i></span><span class="token-text"></span></div>
+          <p class="hint token-lost" id="f-tokensLost" hidden></p>
           <div class="genre-line" id="f-genreLine"></div>
           <p class="hint" id="f-negHint" hidden>⚠ Исключение жанров экспериментально: жанр передаётся LM как «негативный промпт»,
             но на turbo-модели в наших A/B-тестах заметного эффекта не было.</p>
@@ -80,6 +86,14 @@
           <div class="segmented" id="vocalSeg" title="Кто поёт. «Без вокала» — инструментал, текст не используется"></div>
         </div>
 
+        <div class="field fold" data-fold="voice">
+          <button type="button" class="fold-head" aria-expanded="true">
+            <span class="sp-chev"></span><b>Характер голоса</b><span class="fold-sum" id="voiceSum"></span>
+          </button>
+          <div class="fold-body"><div class="voice-groups" id="voiceGroups"></div>
+            <p class="hint">Это пожелания. Регистр модель соблюдает слабо: голос больше зависит от seed, поэтому делайте несколько вариантов и выбирайте на слух.</p></div>
+        </div>
+
         <div class="field">
           <span>Качество</span>
           <div class="segmented" id="qualitySeg">
@@ -92,7 +106,17 @@
 
         <div class="field">
           <span>Длительность: <b id="durLabel">1:00</b></span>
+          <input type="hidden" id="f-durMode" value="about">
+          <div class="segmented sm dur-mode" data-seg="#f-durMode" data-cap="flash">
+            <button type="button" data-v="about" class="on" title="Длительность — пожелание. Песня станет длиннее или короче, если иначе текст не успевает прозвучать или его приходится растягивать">Примерно</button>
+            <button type="button" data-v="auto" title="Длину выбирает модель: столько, сколько нужно этому тексту">По тексту</button>
+            <button type="button" data-v="exact" title="Не длиннее указанного. Если текст не помещается, песня оборвётся на полуслове">Точно</button>
+          </div>
           <input type="range" id="f-duration" title="Длина трека" min="10" max="300" step="5" value="60">
+          <p class="hint" id="f-durHint"></p>
+          <label class="check fade-check" title="Если музыка в конце оборвалась на полной громкости, последние секунды плавно затихают. Естественный конец не меняется">
+            <input type="checkbox" id="f-fade" checked> Плавно завершать, если музыка обрывается
+          </label>
         </div>
 
         <div class="field" data-cap="temperature">
@@ -124,6 +148,12 @@
                 <label class="auto" title="Темп подберёт LM-планировщик по описанию"><input type="checkbox" id="f-bpm-auto" checked> авто</label></div>
               <input type="range" id="f-bpm" min="30" max="300" step="1" value="120">
             </div>
+            <label title="Тональность песни">Тональность
+              <select id="f-key"><option value="">Авто</option><option value="C major">C мажор</option><option value="C# major">C# мажор</option><option value="D major">D мажор</option><option value="Eb major">Eb мажор</option><option value="E major">E мажор</option><option value="F major">F мажор</option><option value="F# major">F# мажор</option><option value="G major">G мажор</option><option value="Ab major">Ab мажор</option><option value="A major">A мажор</option><option value="Bb major">Bb мажор</option><option value="B major">B мажор</option><option value="C minor">C минор</option><option value="C# minor">C# минор</option><option value="D minor">D минор</option><option value="Eb minor">Eb минор</option><option value="E minor">E минор</option><option value="F minor">F минор</option><option value="F# minor">F# минор</option><option value="G minor">G минор</option><option value="Ab minor">Ab минор</option><option value="A minor">A минор</option><option value="Bb minor">Bb минор</option><option value="B minor">B минор</option></select>
+            </label>
+            <label title="Сколько долей в такте">Размер такта
+              <select id="f-meter"><option value="">Авто</option><option value="4">4/4</option><option value="3">3/4 — вальс</option><option value="6">6/8</option><option value="2">2/4 — марш, полька</option></select>
+            </label>
             <div class="adv-item" title="Число, от которого зависит случайность генерации. Тот же seed + те же параметры при одном варианте дают тот же трек">
               <div class="adv-head">Seed
                 <label class="auto" title="Каждый раз новый случайный seed"><input type="checkbox" id="f-seed-auto" checked> случайный</label></div>
@@ -152,6 +182,52 @@
             <label class="check inline" data-cap="thinking" title="Перед диффузией языковая модель уточняет описание, подбирает темп, тональность и структуру и задаёт «план» звучания. Без неё быстрее, но обычно заметно хуже">
               <input type="checkbox" id="f-thinking" checked> LM-планирование
             </label>
+            <div class="span-2 flash-params" data-cap="flash">
+              <div class="fp-title">Параметры ACE Music V1 Flash</div>
+              <p class="hint">«Авто» — значения, с которыми модель оценивали её авторы. Меняйте по одному и сравнивайте на одном seed.</p>
+              <div class="adv-grid">
+              <div class="adv-item" title="Защита от зацикливания: насколько снижать вероятность звука, который только что звучал. Выше — меньше повторов, но слишком высокое значение ломает ритм. 1 — защита выключена. На слух меньше всего повторов было при «авто»: и 1.0, и 1.5 с окном 4 с оказались хуже">
+                <div class="adv-head">Штраф за повторы: <b data-val="f-flashPenalty"></b>
+                  <label class="auto" title="Значение авторов модели"><input type="checkbox" id="f-flashPenalty-auto" checked> авто (1.2)</label></div>
+                <input type="range" id="f-flashPenalty" min="1" max="2" step="0.05" value="1.2">
+              </div>
+              <div class="adv-item" title="Среди скольких последних звуков искать повторы: 25 — это одна секунда. Больше 100 модель не умеет. 0 — защита выключена">
+                <div class="adv-head">Окно повторов: <b data-val="f-flashWindow"></b>
+                  <label class="auto" title="Значение авторов модели"><input type="checkbox" id="f-flashWindow-auto" checked> авто (50 = 2 с)</label></div>
+                <input type="range" id="f-flashWindow" min="0" max="100" step="5" value="50">
+              </div>
+              <div class="adv-item" title="Насколько смело модель сочиняет музыку. Ниже — ровнее и однообразнее, выше — разнообразнее, но больше ошибок">
+                <div class="adv-head">Температура музыки: <b data-val="f-flashTemp"></b>
+                  <label class="auto" title="Значение авторов модели"><input type="checkbox" id="f-flashTemp-auto" checked> авто (1)</label></div>
+                <input type="range" id="f-flashTemp" min="0.05" max="2" step="0.05" value="1">
+              </div>
+              <div class="adv-item" title="Из какой доли самых вероятных продолжений выбирать. Ниже — предсказуемее">
+                <div class="adv-head">Top-p: <b data-val="f-flashTopP"></b>
+                  <label class="auto" title="Значение авторов модели"><input type="checkbox" id="f-flashTopP-auto" checked> авто (0.95)</label></div>
+                <input type="range" id="f-flashTopP" min="0.05" max="1" step="0.01" value="0.95">
+              </div>
+              <div class="adv-item" title="Из скольких самых вероятных продолжений выбирать">
+                <div class="adv-head">Top-k: <b data-val="f-flashTopK"></b>
+                  <label class="auto" title="Значение авторов модели"><input type="checkbox" id="f-flashTopK-auto" checked> авто (100)</label></div>
+                <input type="range" id="f-flashTopK" min="1" max="500" step="1" value="100">
+              </div>
+              <div class="adv-item" title="Насколько строго рендер звука следует описанию. Больше 1 — вдвое больше вычислений; авторы оценивали модель на 1">
+                <div class="adv-head">Guidance звука: <b data-val="f-flashCfg"></b>
+                  <label class="auto" title="Значение авторов модели"><input type="checkbox" id="f-flashCfg-auto" checked> авто (1)</label></div>
+                <input type="range" id="f-flashCfg" min="1" max="10" step="0.5" value="1">
+              </div>
+              <label title="Язык, на котором поёт модель. Обычно она верно определяет его по тексту">Язык вокала
+                <select id="f-flashLang">
+                  <option value="">По тексту</option><option value="ru">Русский</option><option value="uk">Украинский</option><option value="en">Английский</option>
+                  <option value="de">Немецкий</option><option value="fr">Французский</option><option value="es">Испанский</option><option value="it">Итальянский</option>
+                  <option value="pt">Португальский</option><option value="pl">Польский</option><option value="ja">Японский</option><option value="ko">Корейский</option><option value="zh">Китайский</option>
+                </select>
+              </label>
+              <label class="check inline" title="Перед музыкой модель пишет мелодию и аккорды нотами (ABC) и играет по ним. Немного дольше. В тестах авторов оценки с нотами и без почти одинаковые">
+                <input type="checkbox" id="f-flashScore"> Сначала сочинить ноты
+              </label>
+              </div>
+            </div>
           </div>
         </details>
 
@@ -275,6 +351,8 @@
           <span>Новый стиль и жанры</span>
           <textarea id="c-prompt" rows="2" maxlength="2000" title="Каким должен стать кавер: жанры, инструменты, манера. +Жанр — добавить жанр (с подсказками)"
             placeholder="Например: +Jazz саксофон, контрабас, щётки по барабанам&#10;+ — добавить жанр"></textarea>
+          <div class="token-count" id="c-tokens" hidden><span class="token-bar"><i></i></span><span class="token-text"></span></div>
+          <p class="hint token-lost" id="c-tokensLost" hidden></p>
           <div class="genre-line" id="c-genreLine"></div>
         </div>
 
@@ -291,6 +369,14 @@
           <span>Вокал</span>
           <div class="segmented" id="c-vocalSeg" title="Кто поёт в кавере. Без текста кавер будет инструментальным"></div>
           <p class="hint" id="c-vocalHint"></p>
+        </div>
+
+        <div class="field fold" data-fold="c-voice">
+          <button type="button" class="fold-head" aria-expanded="true">
+            <span class="sp-chev"></span><b>Характер голоса</b><span class="fold-sum" id="c-voiceSum"></span>
+          </button>
+          <div class="fold-body"><div class="voice-groups" id="c-voiceGroups"></div>
+            <p class="hint">Это пожелания. Регистр модель соблюдает слабо: голос больше зависит от seed, поэтому делайте несколько вариантов и выбирайте на слух.</p></div>
         </div>
 
         <div class="field">

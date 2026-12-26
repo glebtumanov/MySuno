@@ -37,7 +37,7 @@ const S = {
   libRev: null, selected: new Set(), selAnchor: null, openDetails: new Set(), dragging: null,
   tracks: [], trackCache: {}, jobs: [], prevJobStatus: {},
   queue: [], queueIdx: -1, playingId: null,
-  genres: new Set(), moods: new Set(), neg: new Set(), vocal: "auto",
+  genres: new Set(), moods: new Set(), neg: new Set(), vocal: "auto", voice: new Set(),
 };
 
 /* ===================== диалоги ===================== */
@@ -360,6 +360,55 @@ function setChipSummary(el, items, set) {
   el.title = el.textContent;
 }
 
+/* Характеристики голоса: группы чипов под выбором вокала. В группе с одним выбором новый чип заменяет прежний,
+   голоса другого пола скрываются (мужской бас женским вокалом не споёт). pre: "" — «Создать», "c-" — «Каверы» */
+function initVoice(pre, state, sync) {
+  const box = $(`#${pre}voiceGroups`);
+  box.innerHTML = S.presets.voices.map((g) => `<div class="voice-group"><span>${esc(g.label)}</span><div class="chips">${
+    g.items.map((i) => `<button type="button" class="chip" data-id="${esc(i.id)}">${esc(i.label)}</button>`).join("")}</div></div>`).join("");
+  box.addEventListener("click", (e) => {
+    const chip = e.target.closest(".chip");
+    if (!chip) return;
+    const id = chip.dataset.id, group = S.presets.voices.find((g) => g.items.some((i) => i.id === id)), on = state.voice.has(id);
+    if (!group.many) group.items.forEach((i) => state.voice.delete(i.id));
+    on ? state.voice.delete(id) : state.voice.add(id);
+    sync();
+  });
+}
+function syncVoice(pre, state) {
+  const sex = { male: "m", female: "f" }[state.vocal], items = S.presets.voices.flatMap((g) => g.items);
+  for (const i of items) if (sex && i.only && i.only !== sex) state.voice.delete(i.id);
+  $(`[data-fold="${pre}voice"]`).hidden = state.vocal === "none";
+  for (const chip of $$(`#${pre}voiceGroups .chip`)) {
+    const only = items.find((i) => i.id === chip.dataset.id).only;
+    chip.hidden = !!(sex && only && only !== sex);
+    chip.classList.toggle("on", state.voice.has(chip.dataset.id));
+  }
+  setChipSummary($(`#${pre}voiceSum`), items, state.voice);
+}
+
+/* Подсказка по разметке текста: щелчок вставляет тег. Разделы — отдельной строкой, знаки и скобки — в место курсора */
+function initLyricGuide() {
+  const g = S.presets.guide, area = $("#f-lyrics");
+  $("#lyricGuideBody").innerHTML = g.groups.map((gr) => `<div class="lg-group"><h4>${esc(gr.title)}</h4>${gr.note ? `<p class="hint">${esc(gr.note)}</p>` : ""}${
+    gr.items.map((i) => `<div class="lg-item"><button type="button" class="lg-tag ${esc(i.source)}" data-insert="${esc(i.insert)}" title="Вставить в текст · ${esc(g.sources[i.source])}">${
+      i.insert === "\u0301" ? "а\u0301" : esc(i.insert)}</button><span>${esc(i.label)}${i.note ? `<em>${esc(i.note)}</em>` : ""}</span></div>`).join("")}</div>`).join("")
+    + `<p class="hint">${esc(g.avoid)}</p><p class="hint"><i class="lg-dot rare"></i> Пунктирная рамка: ${esc(g.sources.rare)}. Остальное взято из руководства и 200 примеров авторов ACE Music V1 Flash; ACE-Step часть тегов может понимать иначе.</p>`;
+  $("#lyricGuideBody").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-insert]");
+    if (!b || area.disabled) return;
+    let text = b.dataset.insert;
+    const at = area.selectionStart ?? area.value.length, before = area.value.slice(0, at);
+    if (text.startsWith("[")) {
+      const lead = !before.trim() ? "" : before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
+      text = lead + text + "\n";
+    }
+    area.focus();
+    area.setRangeText(text, at, area.selectionEnd ?? at, "end");
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
 const setTo = (set, ids) => { set.clear(); ids.forEach((id) => set.add(id)); };
 
 /* жанры «Создать» берутся из токенов в поле описания */
@@ -375,6 +424,7 @@ function syncChips() {
   renderGenreLine($("#f-genreLine"), $("#f-prompt"), { genres: [...S.genres], neg: [...S.neg] }, true, modelCaps("create").negative);
   $$("#moodChips .chip").forEach((c) => c.classList.toggle("on", S.moods.has(c.dataset.id)));
   $$("#vocalSeg button").forEach((b) => b.classList.toggle("on", b.dataset.id === S.vocal));
+  syncVoice("", S);
   $("#f-lyrics").disabled = S.vocal === "none";
   $("#f-autolyrics").disabled = S.vocal === "none";
   fitForm("create");
@@ -415,6 +465,8 @@ function initCreate() {
     noteText: () => (modelCaps("create").flash ? `${ditLabel(FLASH)} не умеет исключать жанры. Просто не добавляйте ненужный жанр.`
       : "Исключать жанры умеет только языковая модель (LM), а она выключена в настройках."), onChange: () => { syncCreateGenres(); syncChips(); } });
   chipGroup($("#moodChips"), p.moods, S.moods);
+  initVoice("", S, syncChips);
+  initLyricGuide();
   $("#vocalSeg").innerHTML = p.vocals.map((v) => `<button type="button" data-id="${esc(v.id)}">${esc(v.label)}</button>`).join("");
   $("#vocalSeg").addEventListener("click", (e) => {
     const b = e.target.closest("button");
@@ -422,8 +474,9 @@ function initCreate() {
   });
   const dur = $("#f-duration"), temp = $("#f-temp");
   dur.max = S.settings.max_duration;
-  const updDur = () => ($("#durLabel").textContent = fmtTime(dur.value));
+  const updDur = () => ($("#durLabel").textContent = ($("#f-durMode").value === "about" && modelCaps("create").flash ? "около " : "") + fmtTime(dur.value));
   dur.addEventListener("input", updDur); updDur();
+  $("#f-durMode").addEventListener("change", () => fitForm("create"));
   temp.addEventListener("input", () => ($("#tempLabel").textContent = Number(temp.value).toFixed(2)));
   syncChips();
   $("#genForm").addEventListener("submit", onGenerate);
@@ -444,8 +497,19 @@ $("#lyricsFixBtn").addEventListener("click", async () => {
 const ADV_FIELDS = {
   batch: "#f-batch", seed: "#f-seed", steps: "#f-steps", guidance: "#f-guidance",
   bpm: "#f-bpm", format: "#f-format", sampler: "#f-sampler", folder: "#f-folder", count: "#f-count",
+  key: "#f-key", meter: "#f-meter", flash_penalty: "#f-flashPenalty", flash_window: "#f-flashWindow", flash_temperature: "#f-flashTemp",
+  flash_top_p: "#f-flashTopP", flash_top_k: "#f-flashTopK", flash_cfg: "#f-flashCfg", flash_language: "#f-flashLang",
 };
-const ADV_CHECKS = { thinking: "#f-thinking" };
+const ADV_CHECKS = { thinking: "#f-thinking", flash_score: "#f-flashScore", fade_end: "#f-fade" };
+const FLASH_RANGES = { flash_penalty: "#f-flashPenalty", flash_window: "#f-flashWindow", flash_temperature: "#f-flashTemp",
+  flash_top_p: "#f-flashTopP", flash_top_k: "#f-flashTopK", flash_cfg: "#f-flashCfg" };
+
+/* Тональность трека может быть записана иначе, чем в списке («B♭ minor»): приводим, а незнакомую добавляем */
+function setKey(value) {
+  const el = $("#f-key"), v = String(value || "").replace("♭", "b").trim();
+  if (v && ![...el.options].some((o) => o.value === v)) el.add(new Option(v, v));
+  el.value = v;
+}
 
 function loadAdv() {
   try { return JSON.parse(localStorage.getItem("advanced") || "{}") || {}; } catch { return {}; }
@@ -590,11 +654,18 @@ function createFormState() {
     ...(({ prompt, genres, neg }) => ({ prompt, genres, negative_genres: neg }))(parseGenres($("#f-prompt").value, true)),
     prompt_text: $("#f-prompt").value,   // как набрано, с токенами жанров — для восстановления формы
     moods: [...S.moods],
-    vocal: S.vocal,
+    vocal: S.vocal, voice: [...S.voice],
     lyrics: S.vocal === "none" ? "" : $("#f-lyrics").value.trim(),
     auto_lyrics: $("#f-autolyrics").checked,
     thinking: $("#f-thinking").checked,
     duration: Number($("#f-duration").value),
+    duration_mode: $("#f-durMode").value || "about",
+    fade_end: $("#f-fade").checked,
+    keyscale: $("#f-key").value,
+    timesignature: $("#f-meter").value || null,
+    ...Object.fromEntries(Object.entries(FLASH_RANGES).map(([k, sel]) => [k, numOrNull(sel)])),
+    flash_language: $("#f-flashLang").value,
+    flash_score: $("#f-flashScore").checked,
     temperature: Number($("#f-temp").value),
     steps: numOrNull("#f-steps"),
     guidance: Number($("#f-guidance").value) || 7,
@@ -615,10 +686,18 @@ function applyRequestToForm(req, { show = true } = {}) {
   // множества меняем на месте: обработчики чипов (chipGroup) держат ссылки именно на эти объекты
   setTo(S.moods, req.moods || []);
   S.vocal = req.vocal || "auto";
+  setTo(S.voice, req.voice || []);
   $("#f-lyrics").value = req.lyrics || "";
   $("#f-autolyrics").checked = req.auto_lyrics !== false;
   $("#f-thinking").checked = req.thinking !== false;
   $("#f-duration").value = req.duration || 60; $("#durLabel").textContent = fmtTime($("#f-duration").value);
+  setSeg("#f-durMode", req.duration_mode || "about");
+  $("#f-fade").checked = req.fade_end !== false;
+  setKey(req.keyscale);
+  $("#f-meter").value = req.timesignature || "";
+  for (const [k, sel] of Object.entries(FLASH_RANGES)) setOpt(sel, req[k]);
+  $("#f-flashLang").value = req.flash_language || "";
+  $("#f-flashScore").checked = !!req.flash_score;
   $("#f-temp").value = req.temperature ?? 0.85; $("#tempLabel").textContent = Number($("#f-temp").value).toFixed(2);
   setOpt("#f-steps", req.steps); setOpt("#f-guidance", req.guidance ?? 7);
   setOpt("#f-seed", req.seed); setOpt("#f-batch", req.batch || 1); setOpt("#f-bpm", req.bpm);
@@ -637,7 +716,7 @@ function applyRequestToForm(req, { show = true } = {}) {
    со следующими генерациями, пока их не сбросят крестиком на плашке. Значения — умолчания сервера, их не переносим. */
 const HIDDEN = {
   create: { instrumental: false, lm_cfg_scale: null, cot_caption: true, guard: true, lm_rep_penalty: null,
-    lm_top_p: null, adg: null, shift: null, keyscale: "" },
+    lm_top_p: null, adg: null, shift: null },
   cover: { negative_genres: [], bpm: null, keyscale: "", guard: true, adg: null, shift: null },
 };
 const HIDDEN_LABELS = {
@@ -670,10 +749,14 @@ const realKey = (k) => (k && !/^(n\/?a|none|unknown)$/i.test(String(k).trim()) ?
 function trackFacts(t) {
   const p = t.params || {}, g = p.generation || {}, ace = g.ace || {}, lm = g.lm_metadata || {};
   const lyr = (t.lyrics || "").trim();
-  const req = p.request || { prompt: t.prompt, lyrics: lyr };
+  const req = { ...(p.request || { prompt: t.prompt, lyrics: lyr }) };
+  // До появления мягкой длительности она была жёстким пределом, а конец не обрабатывался
+  const old = req.duration_mode === undefined && !isCover(t);
+  const trimmed = old && t.model === FLASH && (t.caption || "").length > 400;   // тогда длинное описание обрезалось, теперь нет
+  if (old && g.reproducible && !trimmed) Object.assign(req, { duration_mode: "exact", fade_end: false });   // иначе повтор не будет точным
   return {
-    p, req,
-    exact: !!g.reproducible,   // одиночная генерация: запрос + её seed повторяют трек
+    p, req, trimmed,
+    exact: !!g.reproducible && !trimmed,   // одиночная генерация: запрос + её seed повторяют трек
     seed: t.seed ?? ace.seed ?? null,
     lyrics: lyr && !lyr.startsWith("[Instrumental]") ? lyr : "",
     bpm: posNum(req.bpm) || posNum(ace.bpm) || posNum(ace.cot_bpm) || posNum(lm.bpm),
@@ -711,9 +794,9 @@ function applyTrackToForm(t) {
     ...req,
     lyrics: req.lyrics || (instrumental ? "" : f.lyrics),   // текст, который реально спет, в т.ч. написанный LM
     ...(f.exact ? { seed: f.seed, batch: 1 } : {}),
-    bpm: f.bpm,
+    bpm: f.bpm, keyscale: f.keyscale,
   });
-  S.extra = hiddenParams({ ...req, keyscale: f.keyscale }, "create");
+  S.extra = hiddenParams(req, "create");
   setLoaded("f", t, f, S.extra);
 }
 
@@ -734,7 +817,7 @@ function setLoaded(pre, t, f, extra, method = null) {
   ].filter(Boolean).join(" · ");
   const lines = [`Загружены параметры ${pre === "c" ? "кавера" : "трека"} «${esc(t.title)}»${facts ? `: ${esc(facts)}` : ""}`];
   if (f.exact) lines.push("Один вариант с seed этого трека — получится точно он. Для новых вариантов очистите seed.");
-  else lines.push(`Точно повторить этот трек нельзя: ${f.p.generation ? "он один из вариантов пакета" : "он создан до сохранения всех параметров"}. `
+  else lines.push(`Точно повторить этот трек нельзя: ${f.trimmed ? "его длинное описание тогда обрезалось, а теперь модель читает его целиком" : f.p.generation ? "он один из вариантов пакета" : "он создан до сохранения всех параметров"}. `
     + `Загружен запрос как был${pre === "f" ? " плюс BPM, тональность и текст этого трека" : ""} — получатся новые варианты в том же духе.`);
   if (Object.keys(extra).length) lines.push(`Также уйдут параметры, которых нет в форме: ${esc(hiddenText(extra))}`);
   $(".lf-text", box).innerHTML = lines.map((l) => `<div>${l}</div>`).join("");
@@ -987,6 +1070,49 @@ const wantsAutoLyrics = () => S.vocal !== "none" && $("#f-autolyrics").checked &
 /* Число шагов, которое выбрал пользователь, даже если текущая модель столько не умеет; "" — авто */
 const wantedSteps = (sel) => ($(sel + "-auto").checked ? "" : $(sel).dataset.want || $(sel).value);
 
+/* Счётчик под описанием. Считает сервер токенизатором самой модели: предел относится к итоговому английскому тексту
+   (перевод + жанры + настроение + голос), а не к набранному. Запрос один за раз; пока он идёт, запоминается последнее состояние. */
+const tokenCount = { create: {}, cover: {} };
+function countTokens(kind) {
+  if (!S.settings || !S.presets) return;
+  const st = tokenCount[kind], cover = kind === "cover", form = cover ? coverFormState() : createFormState();
+  const body = { cover, prompt: form.prompt || "", genres: form.genres || [], moods: form.moods || [], vocal: form.vocal, voice: form.voice || [],
+    negative_genres: form.negative_genres || [], lyrics: (form.lyrics || "").slice(0, 8000) };
+  // от текста песни зависит только общий предел Flash, поэтому для сравнения хватает его длины
+  const key = JSON.stringify([{ ...body, lyrics: modelCaps(kind).flash ? body.lyrics.length : 0 }, S.settings.dit_model, S.settings.translate]);
+  if (key === st.key) return;
+  st.key = key;
+  st.body = body;
+  clearTimeout(st.timer);
+  st.timer = setTimeout(() => sendTokenCount(kind), 500);
+}
+
+async function sendTokenCount(kind) {
+  const st = tokenCount[kind], { key, body } = st;
+  if (st.busy) return;               // ответ придёт — отправится свежее состояние
+  st.busy = true;
+  let res = null;
+  try { res = await api("/caption", { method: "POST", body }); } catch { /* сервер перезапускается: счётчик подождёт */ }
+  st.busy = false;
+  if (key !== st.key) { clearTimeout(st.timer); st.timer = setTimeout(() => sendTokenCount(kind), 100); return; }
+  if (res) showTokenCount(kind, res); else st.key = null;
+}
+
+function showTokenCount(kind, r) {
+  const pre = kind === "cover" ? "c" : "f", box = $(`#${pre}-tokens`), lost = $(`#${pre}-tokensLost`);
+  const byTokens = r.tokens === null ? 0 : r.tokens / r.tokens_limit, byChars = r.chars_limit ? r.chars / r.chars_limit : 2;
+  const fill = r.chars ? Math.max(byTokens, byChars) : 0;
+  box.hidden = !r.chars;
+  box.classList.toggle("near", fill > 0.9 && fill <= 1);
+  box.classList.toggle("over", fill > 1);
+  $("i", box).style.width = `${Math.min(100, Math.round(fill * 100))}%`;
+  $(".token-text", box).textContent = (r.tokens === null ? "" : `Токены: ${r.tokens} из ${r.tokens_limit} · `) + `символы: ${r.chars} из ${r.chars_limit}`;
+  box.title = "Сколько займёт описание, которое получит модель: перевод на английский вместе с жанрами, настроением и голосом. "
+    + `Модель ${ditLabel(modelCaps(kind).name)} лишнее отбрасывает.\n\nОписание для модели:\n${r.caption}`;
+  lost.hidden = fill <= 1;
+  lost.textContent = fill <= 1 ? "" : `⚠ Не поместится: «${r.lost.length > 160 ? r.lost.slice(0, 160) + "…" : r.lost}»`;
+}
+
 /* Подгоняет форму («create» или «cover») под модель: что видно, предел шагов, подсказки и предупреждения */
 function fitForm(kind) {
   if (!S.settings || !S.presets) return;
@@ -1015,6 +1141,16 @@ function fitForm(kind) {
   } else {
     $("#c-modelHint").innerHTML = `Модель: ${modelTag(caps.name)}.${S.settings.dit_model === FLASH ? ` ${esc(ditLabel(FLASH))} каверы не умеет, поэтому их делает ACE-Step.` : ""}`;
   }
+  if (kind === "create") {
+    const mode = caps.flash ? $("#f-durMode").value : "exact", instrumental = S.vocal === "none";
+    $("#f-duration").disabled = mode === "auto";
+    $("#durLabel").textContent = mode === "auto" ? "решит модель" : (mode === "about" ? "около " : "") + fmtTime($("#f-duration").value);
+    $("#f-durHint").textContent = !caps.flash ? "" : mode === "auto" ? "Модель выберет длину по тексту и структуре песни."
+      : mode === "exact" ? "Не длиннее указанного: если текст не помещается, часть слов не прозвучит."
+        : instrumental ? "Пожелание: модель закончит музыку примерно к этому времени."
+          : "Пожелание: главное — чтобы прозвучал весь текст, поэтому песня может стать длиннее или короче. Нужна длиннее — добавьте текст или проигрыши.";
+  }
+  countTokens(kind);
   const warn = modelWarnings(kind, caps), box = $(`#${pre}-modelWarn`);
   box.hidden = !warn.length;
   box.innerHTML = warn.map((t) => `<div>⚠ ${esc(t)}</div>`).join("");
@@ -1085,6 +1221,7 @@ function dropUnavailable(body, caps) {
   if (!caps.guidance) out.guidance = 7;
   if (!caps.sampler) out.sampler = null;
   if (!caps.negative) out.negative_genres = [];
+  if (!caps.flash) for (const k of Object.keys(out)) if (k.startsWith("flash_") || k === "duration_mode") delete out[k];
   return out;
 }
 
@@ -1553,9 +1690,29 @@ function genText(p) {
   if (key) parts.push(`тональность ${key}`);
   if (a.flow_edit_morph) parts.push(`окно перекраски ${a.flow_edit_n_min}–${a.flow_edit_n_max}`);
   else if (a.task_type === "cover") parts.push(`cover strength ${a.audio_cover_strength}`, `шум исходника ${a.cover_noise_strength}`);
+  if (a.timesignature) parts.push(`размер ${a.timesignature}/${String(a.timesignature) === "6" ? 8 : 4}`);
   const plan = p.plan || {};
   if (plan.dit) parts.push(`${ditLabel(plan.dit)}${plan.lm && plan.dit !== FLASH ? ` + LM ${plan.lm.replace("acestep-5Hz-lm-", "")}` : ""}`);
-  return `<div>Параметры: ${esc(parts.join(" · "))}</div>`;
+  return `<div>Параметры: ${esc(parts.join(" · "))}</div>${lengthText(p.request || {}, a)}`;
+}
+
+/* Почему песня такой длины и как она закончилась; у Flash — ещё и параметры, изменённые относительно «авто» */
+function lengthText(req, a) {
+  const len = [], e = a.ending || {}, own = req.duration_mode === "auto";
+  if (a.duration_natural) {
+    len.push(own ? "длину выбрала модель" : `пожелание ${fmtTime(a.duration_wanted)}`, `тексту нужно около ${fmtTime(a.duration_natural)}`, `план ${fmtTime(a.duration)}`);
+  }
+  if (e.extended) len.push(`тексту или концовке не хватило ${fmtTime(e.extended)} — песня пересчитана длиннее`);
+  if (e.shortened) len.push(`за ${fmtTime(e.shortened)} куплеты пошли по второму кругу — песня пересчитана короче`);
+  if (e.trimmed) len.push(`текст допет на ${fmtTime(e.words_end)}, повтор куплетов отрезан (${Math.round(e.trimmed)} с)`);
+  else if (e.sung < 1) len.push(`прозвучало ${Math.round(e.sung * 100)}% текста`);
+  if (e.fade) len.push(`${e.cut ? "музыка упёрлась в предел длины" : "музыка обрывалась"} — затухание ${e.fade} с`);
+  else if (e.tail_db !== undefined) len.push(e.abrupt ? "конец обрывается" : "закончилась сама");
+  const names = { flash_penalty: "штраф за повторы", flash_window: "окно повторов", flash_temperature: "температура музыки", flash_top_p: "top-p",
+    flash_top_k: "top-k", flash_cfg: "guidance звука", flash_language: "язык" };
+  const changed = Object.entries(names).filter(([k]) => req[k] != null && req[k] !== "").map(([k, n]) => `${n} ${req[k]}`);
+  if (req.flash_score) changed.push("сначала ноты");
+  return (len.length ? `<div>Длина: ${esc(len.join(" · "))}</div>` : "") + (changed.length ? `<div>Изменено: ${esc(changed.join(" · "))}</div>` : "");
 }
 
 function toggleDetails(row, t) {
@@ -1837,7 +1994,7 @@ $("#smpFilter").addEventListener("change", () => {
 
 /* ===================== «Каверы» ===================== */
 /* source: { kind: "upload" | "track", id, name, duration, url, lyrics } */
-const C = { genres: new Set(), moods: new Set(), vocal: "auto", source: null, peaks: null, start: 0, end: 0, quality: "good",
+const C = { genres: new Set(), moods: new Set(), vocal: "auto", voice: new Set(), source: null, peaks: null, start: 0, end: 0, quality: "good",
   extra: {} };   // extra — параметры загруженного кавера, которых нет в форме
 const COVER_MIN = 5;
 const isCover = (t) => !!(t && t.params && t.params.request && t.params.request.task === "cover");
@@ -1851,6 +2008,7 @@ function syncCoverChips() {
   renderGenreLine($("#c-genreLine"), $("#c-prompt"), { genres: [...C.genres], neg: [] }, false);
   $$("#c-moodChips .chip").forEach((c) => c.classList.toggle("on", C.moods.has(c.dataset.id)));
   $$("#c-vocalSeg button").forEach((b) => b.classList.toggle("on", b.dataset.id === C.vocal));
+  syncVoice("c-", C);
   $("#c-lyrics").disabled = C.vocal === "none";
   const noText = !$("#c-lyrics").value.trim();
   $("#c-vocalHint").textContent = C.vocal === "none" ? "Инструментальная версия — текст не используется."
@@ -1909,6 +2067,7 @@ function initCover() {
     noteText: () => "В каверах исключить жанр нельзя: мелодию и структуру задаёт исходник, языковая модель не участвует, "
       + "а исключение жанра в ACE работает только через неё. Просто не добавляйте ненужный жанр.", onChange: (pg) => { setTo(C.genres, pg.genres); syncCoverChips(); } });
   chipGroup($("#c-moodChips"), p.moods, C.moods, { sync: syncCoverChips });
+  initVoice("c-", C, syncCoverChips);
   $("#c-vocalSeg").innerHTML = p.vocals.map((v) => `<button type="button" data-id="${esc(v.id)}">${esc(v.label)}</button>`).join("");
   $("#c-vocalSeg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { C.vocal = b.dataset.id; syncCoverChips(); } });
   $("#c-lyrics").addEventListener("input", syncCoverChips);
@@ -2466,7 +2625,7 @@ function coverFormState() {
     title: $("#c-title").value.trim(),
     ...(({ prompt, genres }) => ({ prompt, genres }))(parseGenres($("#c-prompt").value, false)),
     prompt_text: $("#c-prompt").value,
-    moods: [...C.moods], vocal: C.vocal,
+    moods: [...C.moods], vocal: C.vocal, voice: [...C.voice],
     lyrics: C.vocal === "none" ? "" : $("#c-lyrics").value.trim(),
     cover_mode: C.mode,
     cover_strength: Number($("#c-strength").value),
@@ -2487,6 +2646,7 @@ async function applyRequestToCover(req, { show = true, quiet = false } = {}) {
   setTo(C.genres, parseGenres($("#c-prompt").value, false).genres);
   C.moods.clear(); (req.moods || []).forEach((m) => C.moods.add(m));
   C.vocal = req.vocal || "auto";
+  setTo(C.voice, req.voice || []);
   $("#c-lyrics").value = req.lyrics || "";
   setStrength(req.cover_strength ?? 0.6, false);
   setCoverMode(req.cover_mode || "cover", false);   // старые каверы (до выбора способа) делались «по нотам»

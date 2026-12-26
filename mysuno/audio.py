@@ -17,6 +17,20 @@ def convert_to_mp3(src: Path) -> Path:
     return dst
 
 
+def finish_file(path: Path, *, cut: bool) -> tuple[float, dict]:
+    """Плавно завершает готовый FLAC/WAV, если музыка в нём оборвана (ending.finish). Возвращает (длина, сведения)."""
+    import soundfile as sf
+
+    from . import ending
+
+    kind = sf.info(str(path)).subtype
+    data, sr = sf.read(str(path), dtype="float32", always_2d=True)
+    done, tail = ending.finish(data, sr, cut=cut)
+    if len(done) != len(data) or tail["fade"]:
+        sf.write(str(path), done, sr, subtype=kind)
+    return len(done) / sr, tail
+
+
 def use_soundfile_in_torchaudio() -> None:
     """torchaudio ≥ 2.9 читает и пишет файлы только через TorchCodec + FFmpeg; подставляем soundfile, как было раньше.
 

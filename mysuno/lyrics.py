@@ -23,14 +23,22 @@ _TAG = re.compile(r"^\s*\[\s*([^\]]+?)\s*\]\s*$")
 _VOWELS = set("аеёиоуыэюяaeiouy")
 
 
+# Ремарка в круглых скобках: «(гитара плачет)». Модель поёт всё, что в круглых скобках, бэк-вокалом
+_REMARK = re.compile(r"^\s*\([^)]*\b(гитар|музык|барабан|пианино|фортепиано|роял|скрипк|саксофон|синтезатор|оркестр|инструмент|проигрыш|соло\b|"
+                     r"аккорд|звучит|играет|вступа|затиха|пауза|тишина|ш[её]потом|шепчет|голосом|guitar|drums|piano|music|solo\b|whisper|fade)",
+                     re.IGNORECASE)
+
+
 def count_syllables(line: str) -> int:
     """Грубая оценка числа слогов (русский: слогов ≈ гласных)."""
     return sum(1 for ch in line.lower() if ch in _VOWELS)
 
 
 def _canon_tag(inner: str) -> str:
-    """«Припев - громкий» → «Chorus - громкий» → оставляем описание после дефиса как есть; название приводим к английскому."""
-    head, sep, tail = inner.partition("-")
+    """«Припев — громкий» → «Chorus - громкий»: название — по-английски, уточнение — как есть, через дефис или двоеточие."""
+    inner = re.sub(r"\s+[—–]\s+", " - ", inner)      # модель училась на дефисе
+    split = re.match(r"^(.*?)(\s+-\s+|:\s*|-(?=\s))(.*)$", inner)
+    head, sep, tail = (split[1], ": " if split[2].startswith(":") else " - ", split[3]) if split else (inner, "", "")
     head = head.strip()
     m = re.match(r"^(.*?)(\s+\d+)?$", head)
     name, num = (m.group(1).strip(), (m.group(2) or "").strip()) if m else (head, "")
@@ -38,7 +46,7 @@ def _canon_tag(inner: str) -> str:
     if eng is None:
         return inner.strip()          # неизвестный тег (например [raspy vocal]) — не трогаем
     out = eng + (f" {num}" if num else "")
-    return f"{out} - {tail.strip()}" if sep and tail.strip() else out
+    return f"{out}{sep}{tail.strip()}" if tail.strip() else out
 
 
 def normalize(text: str, auto_structure: bool = True) -> tuple[str, list[str]]:
@@ -78,6 +86,10 @@ def normalize(text: str, auto_structure: bool = True) -> tuple[str, list[str]]:
     for i, ln in enumerate(text.split("\n"), 1):
         if not ln.strip() or _TAG.match(ln):
             continue
+        if _REMARK.match(ln):
+            warnings.append(f"Модель споёт это бэк-вокалом: «{ln.strip()[:50]}». Ремарки пишите в квадратных скобках: [Guitar Solo], [whispered]")
+        elif re.search(r"\d", ln):
+            warnings.append(f"Цифры лучше написать словами: «{ln.strip()[:40]}»")
         n = count_syllables(ln)
         if n > 14:
             warnings.append(f"Строка слишком длинная ({n} слогов, лучше 6–10): «{ln.strip()[:40]}…»")

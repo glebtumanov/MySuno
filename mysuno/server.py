@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, config, files, presets, samples, sources, streaming, translate
+from . import __version__, caption, config, files, flash, presets, samples, sources, streaming, translate
 from . import lyrics as lyrics_tools
 from .engine import get_engine, hardware
 from .jobs import JobManager
@@ -59,11 +59,15 @@ class GenerateRequest(BaseModel):
     negative_genres: list[str] = []
     moods: list[str] = []
     vocal: str = "auto"
+    voice: list[str] = Field([], max_length=40)   # характеристики голоса (presets.VOICES)
     instrumental: bool = False
     lyrics: str = Field("", max_length=4096)
     auto_lyrics: bool = True
     thinking: bool = True
     duration: float = Field(60, ge=10, le=600)
+    # Flash: about — пожелание, auto — длину выбирает модель по тексту, exact — жёсткий предел (возможен обрыв)
+    duration_mode: str = Field("about", pattern="^(about|auto|exact)$")
+    fade_end: bool = True           # плавно увести звук, если музыка в конце оборвалась
     temperature: float = Field(0.85, ge=0, le=2)
     lm_cfg_scale: float | None = Field(None, ge=1, le=10)   # CFG LM-планировщика (None = 4.0 по умолчанию движка)
     steps: int | None = Field(None, ge=1, le=200)
@@ -81,6 +85,16 @@ class GenerateRequest(BaseModel):
     sampler: str | None = Field(None, pattern="^(euler|heun|sde)$")   # None = euler (ODE) по умолчанию ACE
     bpm: int | None = Field(None, ge=30, le=300)
     keyscale: str = Field("", max_length=40)   # тональность («C major»); пусто — решает LM
+    timesignature: str | None = Field(None, pattern="^(2|3|4|6)$")   # долей в такте; None — решает LM
+    # ---- только ACE Music V1 Flash; None — значения авторов модели (flash.MUSIC_SAMPLING) ----
+    flash_temperature: float | None = Field(None, ge=0.05, le=2)
+    flash_top_p: float | None = Field(None, ge=0.01, le=1)
+    flash_top_k: int | None = Field(None, ge=1, le=1000)
+    flash_penalty: float | None = Field(None, ge=1, le=2)    # защита от зацикливания: штраф за повтор токена…
+    flash_window: int | None = Field(None, ge=0, le=100)     # …среди стольких последних (25 токенов = 1 с)
+    flash_cfg: float | None = Field(None, ge=1, le=20)       # guidance диффузии
+    flash_score: bool = False                                # сначала написать ноты (ABC), потом музыку
+    flash_language: str = Field("", pattern="^([a-z]{2,3})?$")   # язык вокала в плане; пусто — по тексту
     format: str | None = None
     title: str = Field("", max_length=120)
     folder: str = Field("", max_length=400)   # папка архива («Рок/Баллады»), пусто — без папки
@@ -207,6 +221,24 @@ class TagsBody(BaseModel):
 @app.post("/api/check")
 def check_tags(body: TagsBody):
     return {"warnings": presets.check_conflicts(body.genres, body.moods)}
+
+
+class CaptionBody(BaseModel):
+    prompt: str = Field("", max_length=4000)
+    genres: list[str] = []
+    moods: list[str] = []
+    negative_genres: list[str] = []
+    vocal: str = "auto"
+    voice: list[str] = []
+    lyrics: str = Field("", max_length=8000)
+    cover: bool = False      # каверы всегда делает ACE-Step
+
+
+@app.post("/api/caption")
+def measure_caption(body: CaptionBody):
+    """Итоговое описание для выбранной модели: сколько токенов оно займёт и что не поместится."""
+    settings = config.load_settings()
+    return caption.measure(body.model_dump(), settings, is_flash=not body.cover and settings["dit_model"] == flash.MODEL)
 
 
 # ------------------------------------------------------------------ генерация

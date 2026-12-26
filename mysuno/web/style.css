@@ -508,3 +508,37 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
 .gac-sign.plus { color: var(--accent-2); }
 .gac-sign.minus { color: var(--bad); }
 .gac-item.on .gac-sign { color: #fff; }
+
+/* ===================== характер голоса, подсказка по тегам, параметры Flash ===================== */
+.voice-group { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+.voice-group > span { flex: 0 0 62px; color: var(--muted); font-size: 12.5px; }
+.voice-group .chip[hidden] { display: none; }
+.dur-mode { margin: 6px 0 8px; }
+.fade-check { margin-top: 8px; }
+.flash-params { border-top: 1px solid var(--line); padding-top: 12px; }
+.fp-title { font-size: 13px; font-weight: 700; }
+.guide { margin-top: 12px; }
+.guide summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+#lyricGuideBody { max-height: 46vh; overflow: auto; padding-right: 6px; }
+.lg-group h4 { margin: 14px 0 6px; font-size: 13px; }
+.lg-group > .hint { margin: 0 0 6px; }
+.lg-item { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; margin-bottom: 6px; font-size: 13px; }
+.lg-item em { display: block; font-style: normal; color: var(--muted); font-size: 12px; }
+.lg-item > span { flex: 1 1 150px; }
+.lg-tag {
+  background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--line); border-radius: 7px; padding: 3px 8px;
+  font: 12.5px ui-monospace, Consolas, monospace; cursor: pointer; text-align: left;
+}
+.lg-tag:hover { border-color: var(--accent-2); }
+.lg-tag.rare { border-style: dashed; border-color: var(--warn); color: var(--text); }
+.lg-dot.rare { display: inline-block; width: 12px; height: 9px; border: 1px dashed var(--warn); border-radius: 3px; }
+
+/* счётчик токенов под описанием */
+.token-count { display: flex; align-items: center; gap: 10px; margin-top: 6px; font-size: 12.5px; color: var(--muted); cursor: help; }
+.token-count[hidden] { display: none; }
+.token-bar { flex: 0 0 90px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.token-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+.token-count.near, .token-lost { color: var(--warn); }
+.token-count.near .token-bar i { background: var(--warn); }
+.token-count.over { color: var(--bad); }
+.token-count.over .token-bar i { background: var(--bad); }

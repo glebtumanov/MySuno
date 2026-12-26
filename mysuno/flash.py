@@ -25,6 +25,11 @@ MAX_STEPS = 100                  # предел шагов DiT (по умолч�
 AB3_FROM_STEPS = 31              # с этого числа шагов — solver ab3 (см. sampler)
 TOKENS_PER_SECOND = 25           # музыкальных токенов LM на секунду песни
 MAX_TEXT = 4096                  # описание + текст песни: предел модели, символов
+MAX_SECONDS = 600                # длиннее песен модель не делает
+# Насколько пожелание по длительности может сдвинуть длину, которую модель сама выбрала по тексту. Замеры с расшифровкой
+# (scripts/flash_ending_lab.py): при 0.92 последние строки не прозвучали, при 1.25 текст кончился раньше, модель пошла
+# по второму кругу и оборвалась посреди куплета
+FIT_SHORTER, FIT_LONGER = 1.0, 1.1
 
 PYTHON = config.FLASH_ROOT / ".venv" / "Scripts" / "python.exe"
 MODELS = config.FLASH_ROOT / "models"
@@ -67,6 +72,57 @@ def sampler(steps: int | None) -> str:
     return "ab3" if (steps or 0) >= AB3_FROM_STEPS else "midpoint"
 
 
+# Параметры LM на этапе музыки: ключ запроса → имя у апстрима (умолчания авторов — SAMPLING_DEFAULTS["music"]).
+# penalty и window — защита от зацикливания: штраф токену за каждый повтор среди window последних (25 токенов = 1 с).
+# Ещё одна защита включена всегда: 16 одинаковых токенов подряд — и модель переписывает это место (RepeatGuard).
+MUSIC_SAMPLING = {"flash_temperature": "temperature", "flash_top_p": "top_p", "flash_top_k": "top_k",
+                  "flash_penalty": "penalty", "flash_window": "window"}
+
+
+def request_options(req: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
+    """Параметры запроса MySuno, которые есть только у Flash, — под именами апстрима."""
+    mode = req.get("duration_mode") or "about"
+    out: dict[str, Any] = {
+        "duration": None if mode == "auto" else float(req.get("duration") or 60),
+        "max_duration": min(MAX_SECONDS, settings.get("max_duration") or MAX_SECONDS),
+        "flexible": mode != "exact",
+        "abc": bool(req.get("flash_score")),
+    }
+    music = {name: req[key] for key, name in MUSIC_SAMPLING.items() if req.get(key) is not None}
+    if music:
+        out["sampling"] = {"music": music}
+    for key, name in (("timesignature", "timesignature"), ("flash_language", "language"), ("flash_cfg", "cfg_scale")):
+        if req.get(key):
+            out[name] = req[key]
+    return out
+
+
+def ceiling(target: float) -> float:
+    """Предел длины: модель заканчивает почти точно по плану, запас нужен, чтобы допеть, а предел — от зацикливания."""
+    return min(float(MAX_SECONDS), target * 1.25 + 20)
+
+
+def fit_duration(wanted: float | None, natural: float, sung: bool) -> float:
+    """Длина песни: пожелание (None — на усмотрение модели) в тех пределах, где текст успевает прозвучать.
+
+    natural — длина, которую модель сама записала в план. У инструментала слов нет, поэтому пожелание берётся как есть.
+    """
+    if not wanted:
+        return natural
+    if not sung:
+        return wanted
+    return round(min(max(wanted, natural * FIT_SHORTER), natural * FIT_LONGER))
+
+
+def apply_soft_duration(options: dict[str, Any], target: float, limit: float) -> None:
+    """Модель видит в плане песни target, а оборвать её может только limit.
+
+    У апстрима заданная длительность — и число в плане, и жёсткий потолок музыкальных токенов. Потолок он берёт из duration, а в план пишет min(duration, max_duration) (acemusic/lm/stages.py,
+    run_stages), поэтому достаточно развести два поля. Менять их надо после validate_options: она их сравнивает.
+    """
+    options["duration"], options["max_duration"] = max(float(limit), float(target)), float(target)
+
+
 class Flash:
     """Резидентные процессы моделей: LM и аудио (DiT + декодер)."""
 
@@ -96,13 +152,32 @@ class Flash:
 
     def generate(self, options: dict[str, Any], out_dir: Path, *, cancelled: threading.Event,
                  progress: Callable[[float, str], None]) -> dict[str, Any]:
-        """Одна песня. Возвращает {"audio": float32 [n, 2], "metadata", "options", "tokens"}; None в audio — отмена."""
+        """Одна песня. Возвращает {"audio": float32 [n, 2], "metadata", "options", "tokens", "cut"}; None в audio — отмена.
+
+        flexible в options — длительность лишь пожелание: сначала модель составляет план без неё и так оценивает, сколько
+        нужно этому тексту (≈ 2 с), затем fit_duration выбирает длину. Без flexible duration — жёсткий предел.
+        target вместе с flexible — длина уже известна, оценка не нужна.
+        cut — песня упёрлась в предел длины, а не закончилась сама; natural — оценка модели, с.
+        """
         from acemusic.audio_output import committed_pcm
+        from acemusic.lm.contract import is_instrumental_lyric
         from acemusic.options import validate_options
         from acemusic.session import Session
 
         out_dir.mkdir(parents=True, exist_ok=True)
-        session = Session(out_dir, validate_options({**options, "music": True, "fixed_window": True}))
+        checked = validate_options({**options, "music": True, "fixed_window": True})
+        natural = None
+        if options.get("flexible") and options.get("target"):
+            target = min(float(options["target"]), checked["max_duration"] or MAX_SECONDS)
+            apply_soft_duration(checked, target, ceiling(target))
+        elif options.get("flexible"):
+            progress(0.02, "Flash оценивает длину песни…")
+            natural = self._natural_seconds(checked, out_dir, cancelled)
+            if natural:
+                wanted, most = checked["duration"], checked["max_duration"] or MAX_SECONDS
+                target = min(most, fit_duration(wanted, natural, not is_instrumental_lyric(checked["lyrics"])))
+                apply_soft_duration(checked, target, ceiling(target))
+        session = Session(out_dir, checked)
         done = threading.Event()
 
         def watch() -> None:
@@ -122,7 +197,10 @@ class Flash:
             watcher.join()
         state = session.state or {}
         result = {"metadata": state.get("metadata") or {}, "options": session.options,
-                  "tokens": len(state.get("music_tokens") or ()), "audio": None}
+                  "tokens": len(state.get("music_tokens") or ()), "audio": None,
+                  "cut": any(e["event"] == "stage_end" and e.get("stage") == "music" and e.get("reason") == "length"
+                             for e in session.events)}
+        result["natural"] = natural
         if session.cancelled.is_set():
             return result
         if session.status != "complete":
@@ -130,6 +208,19 @@ class Flash:
                                     "Flash не закончила песню"))
         result["audio"] = np.array(committed_pcm(session.pcm), dtype=np.float32)   # копия: файл сессии временный
         return result
+
+
+    def _natural_seconds(self, checked: dict[str, Any], out_dir: Path, cancelled: threading.Event) -> float | None:
+        """Длина песни в плане, который модель составила без подсказки. None — плана нет (отмена, сбой)."""
+        from acemusic.session import Session
+
+        # score (ноты) здесь не нужен, а без music и abc работа заканчивается сразу после плана
+        plan = {k: v for k, v in checked.items() if k != "score"}
+        session = Session(out_dir, {**plan, "duration": None, "max_duration": None, "abc": False, "music": False})
+        if cancelled.is_set():
+            return None
+        self.pipeline.run(session)
+        return ((session.state or {}).get("condition") or {}).get("duration_seconds")
 
 
 def _progress(session) -> tuple[float, str]:

@@ -71,6 +71,7 @@ def build_request(kind: str, preset_id: str) -> dict[str, Any]:
         "auto_lyrics": True,
         "thinking": True,
         "duration": SAMPLE_SECONDS,
+        "duration_mode": "exact",   # сэмпл — отрывок одной длины, а не законченная песня
         "temperature": 0.85,
         "guidance": 7.0,
         "batch": 1,

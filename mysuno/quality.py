@@ -239,6 +239,43 @@ def transcribe(path: str | Path, device: str = "cuda", language: str = "ru", max
     return " ".join(texts)
 
 
+def whisper_ready() -> bool:
+    """Скачан ли Whisper: ради необязательной проверки 1.5 ГБ не загружаем."""
+    from huggingface_hub import try_to_load_from_cache
+
+    return isinstance(try_to_load_from_cache(WHISPER_ID, "model.safetensors"), str)
+
+
+def heard(audio: np.ndarray, sr: int, device: str = "cuda", language: str | None = "ru") -> list[tuple[str, float]]:
+    """Все спетые слова песни с их временем, с. Whisper даёт время фраз, внутри фразы слова расставляются равномерно."""
+    import torch
+    import torchaudio
+
+    mono = torchaudio.functional.resample(torch.from_numpy(np.asarray(audio, dtype=np.float32).mean(1)), sr, 16000).numpy()
+    proc, model, dev = _get_whisper(device)
+    chunk, out = 30 * 16000, []
+    pieces = [(i, mono[i:i + chunk]) for i in range(0, len(mono), chunk) if len(mono) - i > 16000]
+    for k in range(0, len(pieces), 4):
+        group = pieces[k:k + 4]
+        feats = proc([p for _, p in group], sampling_rate=16000, return_tensors="pt")["input_features"].to(dev, dtype=model.dtype)
+        with torch.inference_mode():
+            ids = model.generate(input_features=feats, language=language, task="transcribe", return_timestamps=True)
+        for (at, piece), row in zip(group, ids):
+            length = len(piece) / 16000
+            for phrase in proc.tokenizer.decode(row, output_offsets=True)["offsets"]:
+                if _NOT_SUNG.search(phrase["text"]):
+                    continue
+                begin, end = phrase["timestamp"]
+                end = length if end is None else min(end, length)
+                spoken = _words(phrase["text"])
+                out += [(w, round(at / 16000 + begin + (end - begin) * n / len(spoken), 2)) for n, w in enumerate(spoken)]
+    return out
+
+
+# Чем Whisper заполняет музыку без слов
+_NOT_SUNG = re.compile(r"субтитр|dimatorzok|продолжение следует|редактор|корректор", re.IGNORECASE)
+
+
 def _words(text: str) -> list[str]:
     return re.sub(r"[^a-zа-яё ]", " ", text.lower().replace("ё", "е")).replace("[", " ").split()
 
