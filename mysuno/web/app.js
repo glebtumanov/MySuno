@@ -16,6 +16,19 @@ const plural = (n, one, few, many) => {
 };
 const fmtDate = (ts) => new Date(ts * 1000).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 
+/* Значки кнопок в строках треков: контурные, цвет берут у кнопки */
+const ICONS = {
+  like: "M7 10v12M15 5.9 14 10h5.8a2 2 0 0 1 1.9 2.6l-2.3 8a2 2 0 0 1-1.9 1.4H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.8a2 2 0 0 0 1.8-1.1L12 2a3.1 3.1 0 0 1 3 3.9Z",
+  reuse: "M20 12a8 8 0 1 1-2.4-5.7L20 8.6M20 3.6v5h-5",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5",
+  check: "M5 12.5 10 17.5 19.5 7",
+  close: "M6.5 6.5l11 11M17.5 6.5l-11 11",
+  edit: "M4 20l1-4.5L16.5 4 20 7.5 8.5 19 4 20Z",
+  folder: "M3 19V5h6l2.2 3H21v11H3Z",
+  download: "M12 4v11M7 10.5l5 5 5-5M5 20h14",
+};
+const icon = (name) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
+
 async function api(path, opts = {}) {
   const init = { method: opts.method || "GET", headers: {} };
   if (opts.body !== undefined) {
@@ -41,7 +54,7 @@ const S = {
   folders: [], totals: { total: 0, unfiled: 0 }, currentFolder: "*", libAge: 0,   // "*" — все треки, "" — без папки, иначе путь папки
   libRev: null, selected: new Set(), selAnchor: null, openDetails: new Set(), dragging: null,
   tracks: [], trackCache: {}, jobs: [], prevJobStatus: {},
-  queue: [], queueIdx: -1, playingId: null,
+  queue: [], queueIdx: -1, playingId: null, unheard: new Set(),   // unheard — треки очереди, которые ещё не послушали
   genres: new Set(), moods: new Set(), vocal: "auto", voice: new Set(),
 };
 
@@ -679,7 +692,7 @@ $("#f-resetUndo").addEventListener("click", () => {
 const posNum = (v) => (Number(v) > 0 ? Math.round(Number(v)) : null);
 const realKey = (k) => (k && !/^(n\/?a|none|unknown)$/i.test(String(k).trim()) ? String(k).trim() : "");
 
-const reuseButton = (attr) => `<button class="btn icon" ${attr}="reuse" title="Загрузить в редактор со всеми параметрами этой композиции">↻</button>`;
+const reuseButton = (attr) => `<button class="btn icon" ${attr}="reuse" title="Загрузить в редактор со всеми параметрами этой композиции">${icon("reuse")}</button>`;
 
 const MODEL = "ace-music-v1-flash";
 const isForeign = (t) => !!t.model && t.model !== MODEL;   // трек прежних моделей, вернувшийся из корзины или с другого компьютера
@@ -709,49 +722,100 @@ function loadTrack(t) {
 $("#f-loadedClose").addEventListener("click", () => { $("#f-loaded").hidden = true; });
 
 /* ===================== очередь ===================== */
-const STATUS_RU = { queued: "в очереди", running: "выполняется", done: "готово", error: "ошибка", cancelled: "отменено" };
+/* Одна строка — одна задача или готовый трек. Перерисовываются только изменившиеся части строки: так не теряются нажатия,
+   фокус и подсказки, пока идёт опрос. Что играет и сколько прозвучало, поверх неё показывают markPlaying и showProgress. */
+const jobRows = new Map();   // ключ строки → её разметка
 
 function renderJobs() {
-  $("#jobList").innerHTML = !S.jobs.length ? `<p class="muted">Пока пусто. Заполните форму и нажмите «Сгенерировать».</p>` : S.jobs.map((j) => {
-    const pct = Math.round(j.progress * 100);
-    const tracks = (j.track_ids || []).map((id) => {
-      const t = S.trackCache[id];
-      if (!t) return "";
-      const on = id === S.playingId, cur = on ? audio.currentTime : 0;
-      return `<div class="job-track${on ? " playing" : ""}" data-track="${esc(id)}">
-        <button class="playbtn" data-qact="play" title="Воспроизвести / пауза">${on && !audio.paused ? "⏸" : "▶"}</button>
-        <div class="jt-main" data-qact="play" title="Воспроизвести / пауза">
-          <span class="jt-title">${esc(t.title)}</span>
-          <span class="jt-time">${on ? `${fmtTime(cur)} / ` : ""}${fmtTime(t.duration)}</span>
-        </div>
-        <div class="jt-actions">
-          ${rateButtons(t)}
-          ${reuseButton("data-qact")}
-          <button class="btn icon danger" data-qact="del" title="Удалить в корзину">🗑</button>
-        </div>
-        <div class="jt-seek" title="Перемотать"><i style="width:${on && t.duration ? (cur / t.duration) * 100 : 0}%"></i></div>
-      </div>`;
-    }).join("");
-    // готовые задачи убираются дизлайком/удалением треков; кнопка остаётся только у задач без результата
-    const stoppable = j.status === "running" && j.kind === "generate";
-    const canCancel = stoppable || j.status === "queued" || j.status === "error" || j.status === "cancelled";
-    const cancelLabel = stoppable ? "Остановить" : j.status === "queued" ? "Отменить" : "Скрыть";
-    return `<div class="job ${esc(j.status)}" data-job="${esc(j.id)}">
-      <div class="job-head"><div class="job-title">${esc(j.title)}</div>
-        <div class="job-state">${esc(STATUS_RU[j.status] || j.status)}${j.elapsed ? ` · ${fmtTime(j.elapsed)}` : ""}</div></div>
-      ${j.status === "running" || j.status === "queued" ? `<div class="bar"><i style="width:${pct}%"></i></div><div class="job-stage">${esc(j.stage)}${j.status === "running" ? ` · ${pct}%` : ""}</div>` : ""}
-      ${j.error ? `<div class="job-err">${esc(j.error)}</div>` : ""}
-      ${tracks ? `<div class="job-tracks">${tracks}</div>` : ""}
-      ${canCancel ? `<div class="job-actions"><button class="btn${stoppable ? " danger" : ""}" data-dismiss="${esc(j.id)}">${cancelLabel}</button></div>` : ""}
-    </div>`;
-  }).join("");
+  const rows = S.jobs.flatMap((j) => (j.status === "done" ? [] : [[j.id, jobRow(j)]])
+    .concat(j.track_ids.map((id) => S.trackCache[id]).filter(Boolean).map((t) => [t.id, queueTrackRow(t, j)])));
+  const box = $("#jobList"), keys = [...jobRows.keys()];
+  if (rows.length && rows.length === keys.length && rows.every(([key], i) => key === keys[i])) {
+    rows.forEach(([key, html], i) => { if (jobRows.get(key) !== html) patchRow(box.children[i], html); });
+  } else {
+    box.innerHTML = rows.map(([, html]) => html).join("") || `<p class="muted">Пока пусто. Заполните форму и нажмите «Сгенерировать».</p>`;
+  }
+  jobRows.clear();
+  rows.forEach(([key, html]) => jobRows.set(key, html));
+  markPlaying();
+}
+
+function patchRow(row, html) {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = html;
+  const next = tpl.content.firstElementChild;
+  row.className = next.className;
+  [...next.children].forEach((el, i) => { if (row.children[i].outerHTML !== el.outerHTML) row.children[i].replaceWith(el); });
+}
+
+/* Задача без готового трека: идёт, ждёт или остановилась */
+function jobRow(j) {
+  const pct = Math.round(j.progress * 100), running = j.status === "running", stopped = !running && j.status !== "queued";
+  const mark = running ? `<span class="q-ring" style="--p:${pct}%">${pct}</span>`
+    : stopped && j.kind === "generate" ? `<button class="q-retry" data-retry="${esc(j.id)}" title="Сгенерировать заново с теми же параметрами" aria-label="Сгенерировать заново">${icon("reuse")}</button>`
+      : `<span class="q-ring wait"></span>`;
+  const state = running && j.elapsed ? `${j.stage} · ${fmtTime(j.elapsed)}` : j.status === "interrupted" ? "Прервано перезапуском" : j.stage;
+  const close = running ? "Остановить" : stopped ? "Убрать из очереди" : "Отменить";
+  return `<div class="q-row ${esc(j.status)}">
+    ${mark}
+    <div class="q-main"><span class="q-title" title="${esc(j.title)}">${esc(j.title)}</span><span class="q-meta" title="${esc(j.error || j.stage)}">${esc(j.error || state)}</span></div>
+    <div class="q-actions">${running && j.kind !== "generate" ? "" : `<button class="btn icon danger" data-dismiss="${esc(j.id)}" title="${close}" aria-label="${close}">${icon("close")}</button>`}</div>
+  </div>`;
+}
+
+function queueTrackRow(t, j) {
+  const fresh = S.unheard.has(t.id), took = j.elapsed ? fmtTime(j.elapsed) : "";
+  return `<div class="q-row q-track${fresh ? " unheard" : ""}" data-track="${esc(t.id)}">
+    <button class="playbtn" data-qact="play" title="Воспроизвести / пауза">▶</button>
+    <div class="q-main" data-qact="play" title="${esc(t.title)}\nСоздан ${fmtDate(t.created_at)}${took ? `, генерация заняла ${took}` : ""}${fresh ? "\nЕщё не послушан" : ""}">
+      <span class="q-title">${esc(t.title)}</span>
+      <span class="q-meta"><span class="q-time" data-duration="${fmtTime(t.duration)}">${fmtTime(t.duration)}</span>${took ? ` · создан за ${took}` : ""}</span>
+    </div>
+    <div class="q-actions">
+      ${fresh ? `<button class="btn icon heard" data-qact="heard" title="Послушано" aria-label="Послушано">${icon("check")}</button>` : ""}
+      ${rateButtons(t)}
+      ${reuseButton("data-qact")}
+      <button class="btn icon danger" data-qact="del" title="Удалить в корзину">${icon("trash")}</button>
+    </div>
+    <div class="q-seek" title="Перемотать"><i></i></div>
+  </div>`;
+}
+
+/* ---- «послушано»: трек звучал не меньше HEARD_SECONDS (перемотка не считается) или нажата ✓ ---- */
+const HEARD_SECONDS = 5;
+const heardHere = new Set();   // отмечены на этой странице: опрос мог уйти раньше, чем отметка дошла до сервера
+const listened = {};           // трек → сколько секунд прозвучало
+
+/* Пока сервер продолжает считать трек непослушанным, отметка отправляется снова — перезапуск сервера её не потеряет */
+function syncUnheard() {
+  const ids = S.jobs.flatMap((j) => j.unheard || []);
+  ids.filter((id) => heardHere.has(id)).forEach(sendHeard);
+  S.unheard = new Set(ids.filter((id) => !heardHere.has(id)));
+}
+
+const sendHeard = (id) => api(`/tracks/${id}/heard`, { method: "POST" }).catch(() => { /* повторит следующий опрос */ });
+
+function markHeard(id) {
+  if (!S.unheard.delete(id)) return;
+  heardHere.add(id);
+  sendHeard(id);
+  renderJobs();
+}
+
+let lastPosition = null;
+function countListening() {
+  const id = S.playingId, now = audio.currentTime, heard = lastPosition === null || audio.seeking ? 0 : now - lastPosition;
+  lastPosition = audio.seeking ? null : now;
+  if (!S.unheard.has(id) || heard <= 0) return;
+  listened[id] = (listened[id] || 0) + heard;
+  if (listened[id] >= Math.min(HEARD_SECONDS, (audio.duration || Infinity) * 0.9)) markHeard(id);
 }
 
 /* ===================== оценки и удаление треков (общие для очереди и вкладки «Треки») ===================== */
 function rateButtons(t) {
   const r = t.rating || 0;
-  return `<button class="btn icon rate like${r === 1 ? " on" : ""}" data-qact="like" title="${r === 1 ? "Снять лайк" : "Нравится"}">👍</button>` +
-    `<button class="btn icon rate dislike${r === -1 ? " on" : ""}" data-qact="dislike" title="${r === -1 ? "Снять дизлайк" : "Не нравится — убрать из очереди и скрыть в «Треках»"}">👎</button>`;
+  return `<button class="btn icon rate like${r === 1 ? " on" : ""}" data-qact="like" title="${r === 1 ? "Снять лайк" : "Нравится"}">${icon("like")}</button>` +
+    `<button class="btn icon rate dislike${r === -1 ? " on" : ""}" data-qact="dislike" title="${r === -1 ? "Снять дизлайк" : "Не нравится — убрать из очереди и скрыть в «Треках»"}">${icon("like")}</button>`;
 }
 
 async function rateTrack(t, value) {
@@ -797,12 +861,13 @@ function stopPlayer() {
   audio.pause(); audio.removeAttribute("src"); S.playingId = null; $("#pTitle").textContent = "Ничего не играет";
 }
 
-/* общий обработчик кнопок трека: like / dislike / del / reuse; true — если клик обработан */
+/* общий обработчик кнопок трека: like / dislike / del / reuse / heard; true — если клик обработан */
 function trackAction(act, t) {
   if (act === "like") { rateTrack(t, 1); return true; }
   if (act === "dislike") { rateTrack(t, -1); return true; }
   if (act === "del") { deleteTrack(t); return true; }
   if (act === "reuse") { loadTrack(t); return true; }
+  if (act === "heard") { markHeard(t.id); return true; }
   return false;
 }
 
@@ -816,15 +881,16 @@ $("#jobList").addEventListener("click", async (e) => {
     else playTrack(t, queueTracks(), "jobs");
     return;
   }
-  const seek = e.target.closest(".job-track.playing .jt-seek");
+  const seek = e.target.closest(".q-track.playing .q-seek");
   if (seek && audio.duration) {
     const r = seek.getBoundingClientRect();
     audio.currentTime = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * audio.duration;
     return;
   }
-  const d = e.target.closest("[data-dismiss]");
+  const d = e.target.closest("[data-dismiss], [data-retry]");
   if (d) {
-    try { await api(`/jobs/${d.dataset.dismiss}`, { method: "DELETE" }); } catch (err) { alert(err.message); }
+    const { dismiss, retry } = d.dataset;
+    try { await (retry ? api(`/jobs/${retry}/retry`, { method: "POST" }) : api(`/jobs/${dismiss}`, { method: "DELETE" })); } catch (err) { alert(err.message); }
     pollNow();
   }
 });
@@ -844,6 +910,7 @@ async function poll() {
     busy = S.jobs.some((j) => j.status === "running" || j.status === "queued");
     if (finishedNow || S.jobs.some((j) => (j.track_ids || []).some((id) => !S.trackCache[id]))) await refreshTrackCache();
     if (data.library_revision !== S.libRev) await libraryChanged(data.library_revision);
+    syncUnheard();
     renderJobs();
     renderEngineBadge();
     if (finishedNow && $("#view-library").classList.contains("active")) loadLibrary();
@@ -983,9 +1050,10 @@ function renderEngineBadge() {
 const audio = $("#audio");
 let seeking = false;
 
-/* Готовые треки очереди в порядке показа — её плейлист */
+/* Готовые треки очереди от старых к новым — её плейлист (на экране новые сверху) */
 function queueTracks() {
-  return S.jobs.flatMap((j) => (j.track_ids || []).map((id) => S.trackCache[id]).filter((t) => t && t.rating !== -1));
+  return S.jobs.flatMap((j) => (j.track_ids || []).map((id) => S.trackCache[id]).filter((t) => t && t.rating !== -1))
+    .sort((a, b) => a.created_at - b.created_at);
 }
 
 /* src = "jobs": играем очередь — её список пересобирается на каждом переходе (треки появляются и удаляются) */
@@ -994,24 +1062,45 @@ function playTrack(track, list, src = null) {
   S.queue = list && list.length ? list : [track];
   S.queueIdx = S.queue.findIndex((t) => t.id === track.id);
   S.playingId = track.id;
+  lastPosition = null;
   audio.src = `/api/tracks/${track.id}/audio`;
   $("#pTitle").textContent = track.title;
   audio.play().catch(() => {});
   markPlaying();
 }
 function markPlaying() {
-  $$(".track, .job-track").forEach((r) => {
+  $$(".track, .q-track").forEach((r) => {
     const on = (r.dataset.id || r.dataset.track) === S.playingId;
     r.classList.toggle("playing", on);
     $(".playbtn", r).textContent = on && !audio.paused ? "⏸" : "▶";
+    const time = $(".q-time", r);
+    if (time && !on) time.textContent = time.dataset.duration;
   });
+  showProgress();
   $$("[data-qp=play]").forEach((b) => (b.textContent = S.queueSrc === "jobs" && !audio.paused ? "⏸" : "▶"));
 }
+
+/* Ход играющего трека в его строке очереди */
+function showProgress() {
+  const row = $(".q-track.playing");
+  if (!row || !audio.duration) return;
+  $(".q-seek > i", row).style.width = `${(audio.currentTime / audio.duration) * 100}%`;
+  $(".q-time", row).textContent = `${fmtTime(audio.currentTime)} / ${fmtTime(audio.duration)}`;
+}
+
+/* Включает самый старый из непослушанных треков очереди, кроме того, что играл; false — таких нет */
+function playUnheard() {
+  const list = queueTracks(), t = list.find((x) => S.unheard.has(x.id) && x.id !== S.playingId);
+  if (t) playTrack(t, list, "jobs");
+  return !!t;
+}
+
 function step(delta) {
   if (S.queueSrc === "jobs") {
     S.queue = queueTracks();
     const k = S.queue.findIndex((t) => t.id === S.playingId);
     if (k >= 0) S.queueIdx = k;
+    else if (delta > 0) S.queueIdx--;   // игравший трек убрали из очереди: на его месте уже следующий
   }
   if (!S.queue.length) return;
   let i = S.queueIdx + delta;
@@ -1021,25 +1110,24 @@ function step(delta) {
 $("#pPlay").addEventListener("click", () => { if (audio.src) audio.paused ? audio.play() : audio.pause(); });
 $("#pPrev").addEventListener("click", () => step(-1));
 $("#pNext").addEventListener("click", () => step(1));
-/* Кнопки в шапке очереди: пока играет не очередь — любая запускает её с первого трека */
+/* Кнопки в шапке очереди: пока играет не очередь — любая запускает её с самого старого непослушанного трека, а если всё послушано — с первого */
 $$("[data-qp]").forEach((b) => b.addEventListener("click", () => {
-  if (S.queueSrc !== "jobs" || !audio.src) {
+  if (S.queueSrc !== "jobs" || !audio.src || audio.ended) {
     const list = queueTracks();
-    if (list.length) playTrack(list[0], list, "jobs");
+    if (!playUnheard() && list.length) playTrack(list[0], list, "jobs");
   } else if (b.dataset.qp === "play") audio.paused ? audio.play() : audio.pause();
   else step(b.dataset.qp === "next" ? 1 : -1);
 }));
 audio.addEventListener("play", () => { $("#pPlay").textContent = "⏸"; markPlaying(); });
 audio.addEventListener("pause", () => { $("#pPlay").textContent = "▶"; markPlaying(); });
-audio.addEventListener("ended", () => step(1));
+audio.addEventListener("ended", () => (S.queueSrc === "jobs" && playUnheard()) || step(1));
+audio.addEventListener("seeking", () => { lastPosition = null; });
 audio.addEventListener("loadedmetadata", () => ($("#pDur").textContent = fmtTime(audio.duration)));
 audio.addEventListener("timeupdate", () => {
   $("#pCur").textContent = fmtTime(audio.currentTime);
   if (!seeking && audio.duration) $("#pSeek").value = Math.round((audio.currentTime / audio.duration) * 1000);
-  if (audio.duration) $$(".job-track.playing").forEach((r) => {
-    $(".jt-seek > i", r).style.width = `${(audio.currentTime / audio.duration) * 100}%`;
-    $(".jt-time", r).textContent = `${fmtTime(audio.currentTime)} / ${fmtTime(audio.duration)}`;
-  });
+  countListening();
+  showProgress();
 });
 $("#pSeek").addEventListener("input", () => { seeking = true; });
 $("#pSeek").addEventListener("change", () => {
@@ -1225,19 +1313,18 @@ function renderTracks() {
   box.innerHTML = S.tracks.map((t) => `
     <div class="track${t.rating === -1 ? " disliked" : ""}" data-id="${esc(t.id)}" draggable="true">
       <button class="playbtn" data-act="play">▶</button>
-      <div class="t-main">
+      <div class="t-main" title="Щелчок — подробности, двойной — слушать">
         <div class="t-title">${esc(t.title)}${t.external ? `<span class="badge" title="Файл создан не в MySuno: параметров генерации у него нет">свой файл</span>` : ""}${t.pending ? `<span class="badge warn" title="Файл занят другой программой. Оценка и метаданные сохранены и запишутся в него, как только он освободится">ждёт записи</span>` : ""}</div>
         <div class="t-meta">${showFolder && t.folder ? `📁 ${esc(t.folder)} · ` : ""}${fmtTime(t.duration)} · ${esc(t.fmt.toUpperCase())} · ${fmtDate(t.created_at)}${t.caption || t.prompt ? ` · ${esc(t.caption || t.prompt)}` : ""}</div>
       </div>
       <div class="t-actions">
         ${rateButtons(t).replaceAll("data-qact", "data-act")}
         <select data-act="move" title="Переместить в папку">${folderOptions(t.folder)}</select>
-        <button class="btn icon" data-act="rename" title="Переименовать файл (F2)">✎</button>
-        <button class="btn icon" data-act="info" title="Подробности">ⓘ</button>
+        <button class="btn icon" data-act="rename" title="Переименовать файл (F2)">${icon("edit")}</button>
         ${t.external ? "" : reuseButton("data-act")}
-        <button class="btn icon" data-act="reveal" title="Показать в Проводнике">📂</button>
-        <a class="btn icon" href="/api/tracks/${esc(t.id)}/download" title="Скачать (метаданные внутри файла)" download>⬇</a>
-        <button class="btn icon danger" data-act="del" title="Удалить в корзину (Del)">🗑</button>
+        <button class="btn icon" data-act="reveal" title="Показать в Проводнике">${icon("folder")}</button>
+        <a class="btn icon" href="/api/tracks/${esc(t.id)}/download" title="Скачать (метаданные внутри файла)" download>${icon("download")}</a>
+        <button class="btn icon danger" data-act="del" title="Удалить в корзину (Del)">${icon("trash")}</button>
       </div>
     </div>`).join("");
   for (const id of S.openDetails) { const row = trackRow(id); if (row) row.appendChild(detailsBox(S.trackCache[id])); }
@@ -1266,7 +1353,7 @@ function selectTrack(id, e) {
     ids.slice(a, b + 1).forEach((x) => S.selected.add(x));
   } else {
     if (e.ctrlKey || e.metaKey) S.selected.has(id) ? S.selected.delete(id) : S.selected.add(id);
-    else { const only = S.selected.size === 1 && S.selected.has(id); S.selected.clear(); if (!only) S.selected.add(id); }
+    else { S.selected.clear(); S.selected.add(id); }
     S.selAnchor = id;
   }
   syncSelection();
@@ -1291,11 +1378,14 @@ $("#trackList").addEventListener("click", async (e) => {
   if (!row) { S.selected.clear(); syncSelection(); return; }
   if (e.target.closest(".track-details") || e.target.closest("a, select")) return;
   const btn = e.target.closest("[data-act]"), t = S.trackCache[row.dataset.id];
-  if (!btn) { selectTrack(t.id, e); return; }
+  if (!btn) {
+    selectTrack(t.id, e);
+    if (!e.ctrlKey && !e.metaKey && !e.shiftKey) toggleDetails(row, t);   // второй щелчок двойного вернёт всё как было
+    return;
+  }
   switch (btn.dataset.act) {
     case "play": playFromLibrary(t); break;
     case "rename": renameTrack(t); break;
-    case "info": toggleDetails(row, t); break;
     case "reveal": try { await api(`/tracks/${t.id}/reveal`, { method: "POST" }); } catch (err) { alert(err.message); } break;
     default: trackAction(btn.dataset.act, t);
   }
@@ -1314,13 +1404,14 @@ $("#libBulkClear").addEventListener("click", () => { S.selected.clear(); syncSel
 
 /* ---- клавиши файлового менеджера ---- */
 document.addEventListener("keydown", (e) => {
-  if (!$("#view-library").classList.contains("active") || $("dialog[open]") || e.target.closest("input, textarea, select, button, a")) return;
+  if (!$("#view-library").classList.contains("active") || $("dialog[open]") || e.target.closest("input, textarea, select, button, a, summary")) return;
   const list = selectedTracks();
   if (e.key === "a" && (e.ctrlKey || e.metaKey) || e.code === "KeyA" && (e.ctrlKey || e.metaKey)) S.tracks.forEach((t) => S.selected.add(t.id));
   else if (e.key === "Escape") S.selected.clear();
   else if (e.key === "Delete" && list.length) deleteTracks(list);
   else if (e.key === "F2" && list.length === 1) renameTrack(list[0]);
   else if (e.key === "Enter" && list.length === 1) playTrack(list[0], S.tracks);
+  else if (e.key === " " && list.length === 1) toggleDetails(trackRow(list[0].id), list[0]);
   else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && S.tracks.length) {
     const i = S.tracks.findIndex((t) => t.id === S.selAnchor), n = S.tracks.length;
     const next = S.tracks[i < 0 ? 0 : Math.min(n - 1, Math.max(0, i + (e.key === "ArrowDown" ? 1 : -1)))];

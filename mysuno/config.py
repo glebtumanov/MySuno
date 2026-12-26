@@ -16,6 +16,7 @@ TMP_DIR = DATA / "tmp"
 INDEX_FILE = DATA / "index.db"   # кэш архива; можно удалить — соберётся заново по файлам
 SETTINGS_FILE = DATA / "settings.json"
 UI_STATE_FILE = DATA / "ui_state.json"   # содержимое формы «Создать» (переживает перезапуск сервера)
+QUEUE_FILE = DATA / "queue.json"         # очередь: задачи с параметрами и отметки «послушано» (jobs.py)
 FLASH_ROOT = ROOT / "vendor" / "ACE-Music-V1-Flash"   # исходники, отдельное окружение и веса модели
 WEB_DIR = Path(__file__).resolve().parent / "web"
 

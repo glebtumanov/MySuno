@@ -71,6 +71,10 @@ class Engine:
         """Просит текущую генерацию остановиться."""
         self._cancel.set()
 
+    def reset_cancel(self) -> None:
+        """Забывает прошлую отмену. Вызывается до начала задачи: отмена, пришедшая сразу после старта, не потеряется."""
+        self._cancel.clear()
+
     def check_cancel(self) -> None:
         if self._cancel.is_set():
             raise Cancelled()
@@ -187,7 +191,6 @@ class Engine:
     def generate(self, req: dict[str, Any], settings: dict[str, Any], progress: ProgressCb,
                  out_dir: Path) -> dict[str, Any]:
         """Выполняет задачу; возвращает {"tracks": [...], "caption", "lyrics", ...}."""
-        self._cancel.clear()
         try:
             return self._generate_or_retry(req, settings, progress, out_dir)
         finally:
@@ -227,7 +230,7 @@ class Engine:
             caption, description_en = captions.compose(req, settings)
             lyrics = "[Instrumental]" if instrumental else req["lyrics"].strip()
             stages["translate"] = round(time.time() - started, 2)
-            self.ensure_loaded(settings, progress)
+            self.ensure_loaded(settings, lambda value, desc: progress(0.01 + 0.04 * value, desc))   # дальше — сама песня
             stages["prepare"] = round(time.time() - started - stages["translate"], 2)
             if len(caption) + len(lyrics) > flash.MAX_TEXT:
                 raise EngineError(f"Описание и текст песни вместе длиннее {flash.MAX_TEXT} символов — сократите их")

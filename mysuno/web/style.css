@@ -161,6 +161,8 @@ details:not([open]) > summary::before { transform: none; }
 .btn.primary:hover { filter: brightness(1.1); }
 .btn.big { padding: 12px 28px; font-size: 16px; }
 .btn.icon { padding: 6px 10px; min-width: 38px; }
+.btn.icon:has(.ico) { display: inline-flex; align-items: center; justify-content: center; min-height: 34px; }
+.ico { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .btn.danger:hover { border-color: var(--bad); color: var(--bad); }
 .form-actions { display: flex; align-items: center; gap: 14px; margin-top: 8px; flex-wrap: wrap; }
 .gen-count { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13.5px; }
@@ -170,45 +172,58 @@ details:not([open]) > summary::before { transform: none; }
 .form-msg.ok { color: var(--good); }
 
 /* ---------- очередь ---------- */
-.job { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 10px; background: var(--panel-2); }
-.job-head { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
-.job-title { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.job-state { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
-.job.error .job-state { color: var(--bad); }
-.job.done .job-state { color: var(--good); }
-.bar { height: 6px; background: var(--line); border-radius: 99px; overflow: hidden; margin: 8px 0 4px; }
-.bar > i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .4s; }
-.job-stage { font-size: 13px; color: var(--muted); }
-.job-err { color: var(--bad); font-size: 13px; margin-top: 6px; word-break: break-word; }
-/* колонка без переноса: при flex-wrap ширина строки считалась бы по содержимому и вылезала из карточки */
-.job-tracks { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; min-width: 0; }
-.job-actions { margin-top: 8px; display: flex; gap: 8px; }
-/* трек очереди: ▶ | название и время | действия; под ними — полоса прогресса играющего трека */
-.job-track {
-  display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; gap: 4px 8px; align-items: center; min-width: 0;
-  padding: 6px; margin: 0 -6px; border-radius: 8px; border: 1px solid transparent;
+/* строка: ▶ или состояние | название и время | действия; под ними — полоса играющего трека */
+.q-row {
+  display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 0 10px; align-items: center;
+  margin: 0 -8px 2px; padding: 6px 6px 6px 8px; border-radius: 9px; border: 1px solid transparent;
 }
-.job-track:hover { background: var(--panel); }
-.job-track .btn.icon { flex: 0 0 auto; }
-.job-track.playing { border-color: var(--accent); background: var(--panel); }
-.job-track .playbtn {
-  width: 32px; height: 32px; border-radius: 50%; border: 0; background: var(--accent); color: #fff;
-  font-size: 13px; cursor: pointer;
+.q-row:hover { background: var(--panel-2); }
+.q-main { display: flex; flex-direction: column; min-width: 0; }
+.q-track .q-main { cursor: pointer; }
+.q-title, .q-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-title { font-weight: 500; font-size: 13.5px; line-height: 1.35; }
+.q-meta { font-size: 12px; line-height: 1.35; color: var(--muted); font-variant-numeric: tabular-nums; }
+.q-actions { display: flex; align-items: center; gap: 1px; }
+.q-actions .btn.icon {
+  min-width: 26px; min-height: 26px; height: 26px; padding: 0 5px; background: none; border-color: transparent; color: var(--muted);
 }
-.jt-main { display: flex; flex-direction: column; min-width: 0; cursor: pointer; }
-.jt-title { font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.jt-time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.jt-actions { display: flex; gap: 4px; }
-.jt-seek { grid-column: 1 / -1; height: 5px; border-radius: 3px; background: var(--line); cursor: pointer; display: none; }
-.jt-seek > i { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
-.job-track.playing .jt-seek { display: block; }
+.q-actions .btn.icon:hover { background: var(--line); color: var(--text); }
+.q-actions .btn.danger:hover { color: var(--bad); }
+.q-row .playbtn, .q-retry, .q-ring { width: 30px; height: 30px; border-radius: 50%; }
+.q-row .playbtn, .q-retry { border: 0; padding: 0; font-size: 12px; cursor: pointer; background: var(--line); color: var(--text); }
+.q-row .playbtn:hover, .q-track.playing .playbtn, .q-track.unheard .playbtn { background: var(--accent); color: #fff; }
+.q-retry { display: grid; place-items: center; }
+.q-retry:hover { background: var(--accent); color: #fff; }
+.q-row.interrupted .q-retry { background: rgba(245,185,66,.16); color: var(--warn); }
+.q-row.interrupted .q-retry:hover { background: var(--warn); color: var(--bg); }
+.q-ring {
+  display: grid; place-items: center; font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+  background: radial-gradient(closest-side, var(--panel) 80%, transparent 82%), conic-gradient(var(--accent-2) var(--p, 0%), var(--line) 0);
+}
+.q-ring.wait { background: none; border: 2px dashed var(--line); }
+.q-row.queued .q-title, .q-row.cancelled .q-title { color: var(--muted); }
+.q-row.interrupted .q-meta { color: var(--warn); }
+.q-row.error .q-meta { color: var(--bad); white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+/* готово, но ещё не послушано */
+.q-track.unheard { background: rgba(124,92,255,.13); }
+.q-track.unheard:hover { background: rgba(124,92,255,.2); }
+.q-track.unheard .q-title { font-weight: 700; }
+.q-actions .btn.heard { color: var(--accent-2); }
+.q-actions .btn.heard .ico { stroke-width: 3; }
+.q-actions .btn.heard:hover { background: var(--accent); color: #fff; }
+.q-track.playing { border-color: var(--accent); }
+.q-seek { grid-column: 1 / -1; height: 4px; margin: 6px 2px 0 0; border-radius: 3px; background: var(--line); cursor: pointer; display: none; }
+.q-seek > i { display: block; width: 0; height: 100%; border-radius: 3px; background: var(--accent); }
+.q-track.playing .q-seek { display: block; }
 .queue-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
 .queue-head h2 { margin: 0; flex: 1; }
 .q-ctl { display: flex; gap: 4px; }
-.btn.rate { filter: grayscale(1); opacity: .65; }
-.btn.rate:hover { filter: none; opacity: 1; }
-.btn.rate.like.on { filter: none; opacity: 1; border-color: var(--good); background: rgba(62,207,142,.15); }
-.btn.rate.dislike.on { filter: none; opacity: 1; border-color: var(--bad); background: rgba(255,107,107,.15); }
+.btn.rate, .q-actions .btn.rate { color: var(--muted); }
+.btn.rate:hover { color: var(--text); }
+.btn.rate.on .ico { fill: currentColor; fill-opacity: .25; }
+.btn.rate.like.on, .q-actions .btn.rate.like.on { color: var(--good); }
+.btn.rate.dislike.on, .q-actions .btn.rate.dislike.on { color: var(--bad); }
+.btn.rate.dislike .ico { transform: rotate(180deg); }
 
 /* ---------- треки ---------- */
 .lib { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 20px; align-items: start; }
@@ -257,7 +272,7 @@ details:not([open]) > summary::before { transform: none; }
 .track:hover { background: var(--panel-2); }
 .track { user-select: none; }
 .track.selected { background: rgba(124,92,255,.18); }
-.t-main { min-width: 0; }
+.t-main { min-width: 0; cursor: pointer; }
 .track.playing { border-color: var(--accent); background: var(--panel-2); }
 .track .playbtn {
   width: 40px; height: 40px; border-radius: 50%; border: 0; background: var(--accent); color: #fff;

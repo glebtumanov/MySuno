@@ -94,6 +94,18 @@ def flush(path: Path) -> None:
         os.fsync(f.fileno())
 
 
+def write_text(path: Path, text: str) -> None:
+    """Пишет файл целиком или не меняет его вовсе: обрыв посреди записи не портит прежнее содержимое."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    flush(tmp)
+    replace(tmp, path)
+
+
+def read_text(path: Path) -> str:
+    return _retry(lambda: path.read_text(encoding="utf-8"), path)
+
+
 # ------------------------------------------------------------------ корзина и Проводник
 def trash(path: Path) -> None:
     """Отправляет файл или папку в корзину Windows (на других системах — удаляет)."""

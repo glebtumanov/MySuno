@@ -1,0 +1,246 @@
+"""Очередь: сохранение между запусками, прерванные задачи, отметки «послушано» (без GPU)."""
+import json
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from mysuno import config, files
+from mysuno.engine import Cancelled
+from mysuno.jobs import HISTORY_LIMIT, JobManager
+
+
+class FakeEngine:
+    """Генерация длится, пока её не отпустят (finish) или не отменят."""
+
+    def __init__(self):
+        self.cancelled, self.finish, self.seen = threading.Event(), threading.Event(), []
+
+    def request_cancel(self):
+        self.cancelled.set()
+
+    def reset_cancel(self):
+        self.cancelled.clear()
+
+    def generate(self, req, settings, progress, out_dir):
+        self.seen.append(req["title"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        progress(0.5, "Сочиняю…")
+        while not self.finish.wait(0.01):
+            if self.cancelled.is_set():
+                raise Cancelled()
+        if req.get("fail"):
+            raise RuntimeError("сломалось")
+        track = {"path": str(out_dir / "track-0.flac"), "duration": 60, "seed": 1, "generation": {}}
+        return {"tracks": [track], "ranked": False, "stages": {}, "caption": "", "description_en": "", "lyrics": "",
+                "gen_seconds": 1, "plan": {}}
+
+
+class FakeLibrary:
+    def __init__(self):
+        self.tracks = {}
+
+    def add_file(self, src, *, title, folder, meta):
+        self.tracks[meta["id"]] = {"id": meta["id"], "title": title}
+        return self.tracks[meta["id"]]
+
+    def get_track(self, track_id):
+        return self.tracks.get(track_id)
+
+
+class QueueTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.store = self.dir / "queue.json"
+        patch = mock.patch.object(config, "TMP_DIR", self.dir / "tmp")
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.library = FakeLibrary()
+
+    def server(self, start=True):
+        """Новый запуск программы с той же очередью и тем же архивом."""
+        manager = JobManager(FakeEngine(), self.library, dict, self.store)
+        self.addCleanup(manager.close)
+        if start:
+            manager.start()
+        return manager
+
+    def wait(self, manager, job_id, status):
+        deadline = time.time() + 5
+        while (job := self.job(manager, job_id))["status"] != status:
+            self.assertLess(time.time(), deadline, f"{job['status']} вместо {status}")
+            time.sleep(0.005)
+        return job
+
+    @staticmethod
+    def job(manager, job_id):
+        return next(j for j in manager.list() if j["id"] == job_id)
+
+    def ready(self, manager, title="Песня"):
+        manager.engine.finish.set()
+        job_id = manager.submit({"title": title}).id
+        return self.wait(manager, job_id, "done")
+
+    def test_heard_mark_survives_restart(self):
+        first = self.server()
+        a, b = self.ready(first, "А"), self.ready(first, "Б")
+        self.assertEqual(a["unheard"], a["track_ids"])
+        first.mark_heard(a["track_ids"][0])
+        first.mark_heard("нет такого")
+        first.close()
+        second = self.server()
+        self.assertEqual([j["title"] for j in second.list()], ["Б", "А"])
+        self.assertEqual(self.job(second, a["id"])["unheard"], [])
+        self.assertEqual(self.job(second, b["id"])["unheard"], b["track_ids"])
+
+    def test_shutdown_interrupts_and_retry_starts_again(self):
+        first = self.server()
+        running = first.submit({"title": "Прерванная", "lyrics": "[verse]\nДождь", "seed": 7}).id
+        self.wait(first, running, "running")
+        waiting = first.submit({"title": "Ждёт"}).id
+        first.close()
+        self.assertEqual(self.job(first, running)["status"], "interrupted")
+
+        second = self.server()
+        second.engine.finish.set()
+        self.wait(second, waiting, "done")                 # ожидавшая продолжилась сама
+        job = self.job(second, running)
+        self.assertEqual((job["status"], job["elapsed"], job["error"]), ("interrupted", 0, None))
+        self.assertTrue(second.retry(running))
+        self.wait(second, running, "done")
+        self.assertEqual(second._jobs[running].request, {"title": "Прерванная", "lyrics": "[verse]\nДождь", "seed": 7})
+        self.assertFalse(second.retry(running))            # готовую заново не начать
+
+    def test_killed_server_leaves_interrupted_job(self):
+        """Процесс убили: close() не вызван, в файле задача так и осталась выполняющейся."""
+        first = self.server()
+        job_id = first.submit({"title": "x"}).id
+        self.wait(first, job_id, "running")
+        self.assertEqual(json.loads(self.store.read_text("utf-8"))["jobs"][0]["status"], "running")
+        leftovers = config.TMP_DIR / job_id
+        leftovers.mkdir(parents=True, exist_ok=True)
+        snapshot = self.store.read_text("utf-8")
+        first.close()
+        self.store.write_text(snapshot, "utf-8")
+        self.assertEqual(self.job(self.server(start=False), job_id)["status"], "interrupted")
+        self.assertFalse(leftovers.exists())
+
+    def test_retried_job_goes_before_later_ones(self):
+        manager = self.server()
+        a = manager.submit({"title": "А"}).id
+        self.wait(manager, a, "running")
+        manager.cancel(a)
+        self.wait(manager, a, "cancelled")
+        b, c = manager.submit({"title": "Б"}).id, manager.submit({"title": "В"}).id
+        self.wait(manager, b, "running")
+        manager.retry(a)
+        manager.engine.finish.set()
+        self.wait(manager, c, "done")
+        self.assertEqual(manager.engine.seen, ["А", "Б", "А", "В"])
+
+    def test_error_is_saved_and_can_be_retried(self):
+        manager = self.server()
+        manager.engine.finish.set()
+        job_id = manager.submit({"title": "x", "fail": True}).id
+        self.assertEqual(self.wait(manager, job_id, "error")["error"], "сломалось")
+        manager.close()
+        again = self.server()
+        self.assertEqual(self.job(again, job_id)["error"], "сломалось")
+        self.assertTrue(again.retry(job_id))
+
+    def test_removed_tracks_leave_the_queue(self):
+        manager = self.server()
+        a, b = self.ready(manager, "А"), self.ready(manager, "Б")
+        manager.forget_track(a["track_ids"][0])
+        self.assertEqual([j["title"] for j in manager.list()], ["Б"])
+        manager.close()
+        self.library.tracks.clear()                        # файлы удалили, пока программа не работала
+        self.assertEqual(self.server().list(), [])
+        self.assertEqual(json.loads(self.store.read_text("utf-8")), {"jobs": []})
+        self.assertTrue(b["track_ids"])
+
+    def test_history_limit_spares_unheard(self):
+        manager = self.server()
+        jobs = [self.ready(manager, str(i)) for i in range(HISTORY_LIMIT + 3)]
+        self.assertEqual(len(manager.list()), HISTORY_LIMIT + 3)
+        for job in jobs[:5]:
+            manager.mark_heard(job["track_ids"][0])
+        self.ready(manager, "ещё")
+        left = {j["id"] for j in manager.list()}
+        self.assertEqual(len(left), HISTORY_LIMIT)
+        self.assertTrue(left >= {j["id"] for j in jobs[5:]})
+
+    def test_folder_rename_reaches_interrupted_job(self):
+        manager = self.server(start=False)
+        job_id = manager.submit({"title": "x", "folder": "Рок/Баллады"}).id
+        manager.cancel(job_id)
+        manager.folder_moved("Рок", "Метал")
+        self.assertEqual(self.server(start=False)._jobs[job_id].request["folder"], "Метал/Баллады")
+
+    def test_killed_server_with_tracks_or_stop(self):
+        """Процесс убили после сохранения песни, после нажатия «Остановить» и после удаления файла."""
+        self.library.tracks = {"песня": {"id": "песня"}}
+        base = {"request": {"title": "x"}, "status": "running", "started_at": 1.0}
+        self.store.write_text(json.dumps({"jobs": [
+            {**base, "id": "a" * 12, "track_ids": ["песня"]}, {**base, "id": "b" * 12, "stopping": True},
+            {**base, "id": "c" * 12, "track_ids": ["удалена"]}]}), "utf-8")
+        jobs = {j["id"][0]: j for j in self.server(start=False).list()}
+        self.assertEqual({k: j["status"] for k, j in jobs.items()}, {"a": "done", "b": "cancelled", "c": "interrupted"})
+        self.assertEqual(jobs["a"]["unheard"], ["песня"])
+
+    def test_retry_forgets_tracks_of_the_failed_attempt(self):
+        self.library.tracks = {"песня": {"id": "песня"}}
+        self.store.write_text(json.dumps({"jobs": [{"id": "a" * 12, "request": {"title": "x"}, "status": "error",
+                                                    "track_ids": ["песня"], "heard": ["песня"]}]}), "utf-8")
+        manager = self.server(start=False)
+        self.assertTrue(manager.retry("a" * 12))
+        self.assertEqual(manager.list()[0]["track_ids"], [])
+
+    def test_stop_right_after_start_is_not_lost(self):
+        manager = self.server()
+        for i in range(20):
+            job_id = manager.submit({"title": str(i)}).id
+            while self.job(manager, job_id)["status"] == "queued":
+                pass
+            self.assertEqual(manager.cancel(job_id), "stopping")
+            self.wait(manager, job_id, "cancelled")
+
+    def test_failed_save_does_not_stop_the_queue(self):
+        manager = self.server()
+        with mock.patch.object(files, "replace", side_effect=files.FileBusy("занят")):
+            job = self.ready(manager)
+        manager.close()                                    # выключение дописывает то, что не удалось раньше
+        self.assertEqual(self.job(self.server(start=False), job["id"])["unheard"], job["track_ids"])
+
+    def test_busy_file_is_not_overwritten(self):
+        self.store.write_text('{"jobs": []}', "utf-8")
+        with mock.patch.object(Path, "read_text", side_effect=PermissionError), mock.patch.object(files.time, "sleep"), \
+                self.assertRaises(files.FileBusy):
+            JobManager(FakeEngine(), self.library, dict, self.store)
+
+    def test_close_before_start(self):
+        manager = self.server(start=False)
+        job_id = manager.submit({"title": "x"}).id
+        manager.close()
+        manager.start()
+        manager._thread.join(5)
+        self.assertEqual(self.job(manager, job_id)["status"], "queued")
+
+    def test_broken_file(self):
+        for text in ("{", "[]", '{"jobs": null}'):
+            self.store.write_text(text, "utf-8")
+            self.assertEqual(self.server(start=False).list(), [])
+            self.assertEqual(self.store.with_suffix(".bak").read_text("utf-8"), text)
+        good = {"id": "a" * 12, "request": {"title": "x"}, "status": "queued", "track_ids": []}
+        bad = [None, {}, {**good, "id": "../.."}, {**good, "status": "?"}, {**good, "request": None},
+               {**good, "track_ids": None}, {**good, "started_at": "x"}, {**good, "request": {"title": 5}}]
+        self.store.write_text(json.dumps({"jobs": [*bad, good]}), "utf-8")
+        self.assertEqual([j["id"] for j in self.server(start=False).list()], [good["id"]])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,8 +6,10 @@ import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from loguru import logger
 from pydantic import BaseModel, Field
 
 from . import __version__, caption, config, files, flash, presets, streaming, translate
@@ -25,21 +27,26 @@ jobs: JobManager | None = None
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global jobs
-    jobs = JobManager(engine, library, config.load_settings)
+    jobs = JobManager(engine, library, config.load_settings, config.QUEUE_FILE)
     settings = config.load_settings()
 
     def background_start() -> None:
         # Последовательно: и переводчик, и загрузка модели впервые импортируют torch, из двух потоков это ненадёжно
         if settings["translate"]:
-            translate.warmup()
-        if settings["preload"]:
+            try:
+                translate.warmup()
+            except Exception:  # noqa: BLE001 — прогрев необязателен, а очередь должна пойти в любом случае
+                logger.exception("Прогрев переводчика не удался")
+        if settings["preload"] and not jobs.pending():
             jobs.submit({}, kind="load")   # модель грузится и прогревается в фоне — первый трек стартует сразу
+        jobs.start()                       # и продолжается очередь, оставшаяся с прошлого запуска
 
     threading.Thread(target=background_start, name="background-start", daemon=True).start()
     watcher = Watcher(library.sync)   # правки папки tracks/ вне программы
     watcher.start()
     yield
     watcher.stop()
+    jobs.close()
 
 
 app = FastAPI(title="MySuno", version=__version__, lifespan=lifespan)
@@ -155,9 +162,7 @@ async def put_ui_state(request: Request):
         raise HTTPException(400, "Некорректный JSON") from exc
     if not isinstance(patch, dict) or not isinstance(patch.get("create"), dict):
         raise HTTPException(400, "Ожидается объект {create: {…}}")
-    tmp = config.UI_STATE_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"create": patch["create"]}, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(config.UI_STATE_FILE)   # атомарно: обрыв посреди записи не портит файл
+    await run_in_threadpool(files.write_text, config.UI_STATE_FILE, json.dumps({"create": patch["create"]}, ensure_ascii=False))
     return {"ok": True}
 
 
@@ -234,6 +239,21 @@ def cancel_job(job_id: str):
     if action is None:
         raise HTTPException(409, "Эту задачу нельзя отменить")
     return {"ok": True, "action": action}
+
+
+@app.post("/api/jobs/{job_id}/retry")
+def retry_job(job_id: str):
+    """Прерванная, упавшая или отменённая задача начинается заново с теми же параметрами."""
+    if not jobs.retry(job_id):
+        raise HTTPException(409, "Эту задачу нельзя запустить заново")
+    return {"ok": True}
+
+
+@app.post("/api/tracks/{track_id}/heard")
+def track_heard(track_id: str):
+    """Снимает в очереди отметку «не послушано»."""
+    jobs.mark_heard(track_id)
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ папки
