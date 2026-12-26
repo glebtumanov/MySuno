@@ -498,11 +498,11 @@ const ADV_FIELDS = {
   batch: "#f-batch", seed: "#f-seed", steps: "#f-steps", guidance: "#f-guidance",
   bpm: "#f-bpm", format: "#f-format", sampler: "#f-sampler", folder: "#f-folder", count: "#f-count",
   key: "#f-key", meter: "#f-meter", flash_penalty: "#f-flashPenalty", flash_window: "#f-flashWindow", flash_temperature: "#f-flashTemp",
-  flash_top_p: "#f-flashTopP", flash_top_k: "#f-flashTopK", flash_cfg: "#f-flashCfg", flash_language: "#f-flashLang",
+  flash_top_p: "#f-flashTopP", flash_top_k: "#f-flashTopK", flash_language: "#f-flashLang",
 };
 const ADV_CHECKS = { thinking: "#f-thinking", flash_score: "#f-flashScore", fade_end: "#f-fade" };
 const FLASH_RANGES = { flash_penalty: "#f-flashPenalty", flash_window: "#f-flashWindow", flash_temperature: "#f-flashTemp",
-  flash_top_p: "#f-flashTopP", flash_top_k: "#f-flashTopK", flash_cfg: "#f-flashCfg" };
+  flash_top_p: "#f-flashTopP", flash_top_k: "#f-flashTopK" };
 
 /* Тональность трека может быть записана иначе, чем в списке («B♭ minor»): приводим, а незнакомую добавляем */
 function setKey(value) {
@@ -710,6 +710,44 @@ function applyRequestToForm(req, { show = true } = {}) {
   syncChips();
   if (show) showView("create");
 }
+
+/* ===== сброс формы «Создать» ===== */
+const FORM_DEFAULTS = { batch: QUALITY.good.batch, folder: "" };   // остальное applyRequestToForm подставляет само
+let resetUndo = null;   // форма до сброса и сразу после него: вернуть можно, пока в пустой форме ничего не изменили
+
+/* Всё содержимое формы как набрано: текст песни виден и при «Без вокала», шаги — и те, что текущей модели недоступны */
+const formSnapshot = () => ({ ...createFormState(), title: $("#f-title").value, lyrics: $("#f-lyrics").value,
+  steps: Number(wantedSteps("#f-steps")) || null, count: $("#f-count").value });
+
+function fillForm(form, { count = "1", extra = {}, loaded = null } = {}) {
+  resetUndo = null;
+  for (const el of $$("#genForm .adv-grid input[type=range], #f-seed")) { el.value = el.defaultValue; delete el.dataset.want; }
+  applyRequestToForm(form, { show: false });
+  $("#f-count").value = count;
+  S.extra = extra;
+  $("#f-loaded").hidden = loaded === null;
+  if (loaded !== null) $("#f-loaded .lf-text").innerHTML = loaded;
+  $("#formMsg").textContent = $("#lyricsWarn").textContent = "";
+  saveAdv();
+  fitForm("create");   // число композиций влияет на оценку времени
+}
+
+function hideStaleUndo() {
+  if (resetUndo && JSON.stringify(formSnapshot()) !== resetUndo.after) resetUndo = null;
+  $("#f-resetUndo").hidden = !resetUndo;
+}
+
+$("#f-reset").addEventListener("click", () => {
+  if (resetUndo) return;   // форма уже пустая: повторный щелчок не должен затереть то, что можно вернуть
+  const { count, ...form } = formSnapshot(), box = $("#f-loaded");
+  const before = { form, count, extra: S.extra, loaded: box.hidden ? null : $(".lf-text", box).innerHTML };
+  fillForm(FORM_DEFAULTS);
+  resetUndo = { before, after: JSON.stringify(formSnapshot()) };
+  hideStaleUndo();
+});
+$("#f-resetUndo").addEventListener("click", () => {
+  if (resetUndo) fillForm(resetUndo.before.form, resetUndo.before);
+});
 
 /* ===================== трек → редактор со всеми параметрами ===================== */
 /* Параметры запроса, которых нет в формах (их задают API и скрипты лаборатории): переносятся из трека и уходят
@@ -1138,6 +1176,7 @@ function fitForm(kind) {
     $("#f-prompt").placeholder = "Например: +Jazz грустная лирическая песня про осенний дождь, фортепиано и струнные\n+ — добавить жанр"
       + (caps.negative ? ", - — исключить жанр" : "");
     $("#f-negHint").hidden = !S.neg.size || !caps.negative;
+    hideStaleUndo();
   } else {
     $("#c-modelHint").innerHTML = `Модель: ${modelTag(caps.name)}.${S.settings.dit_model === FLASH ? ` ${esc(ditLabel(FLASH))} каверы не умеет, поэтому их делает ACE-Step.` : ""}`;
   }
@@ -1709,7 +1748,7 @@ function lengthText(req, a) {
   if (e.fade) len.push(`${e.cut ? "музыка упёрлась в предел длины" : "музыка обрывалась"} — затухание ${e.fade} с`);
   else if (e.tail_db !== undefined) len.push(e.abrupt ? "конец обрывается" : "закончилась сама");
   const names = { flash_penalty: "штраф за повторы", flash_window: "окно повторов", flash_temperature: "температура музыки", flash_top_p: "top-p",
-    flash_top_k: "top-k", flash_cfg: "guidance звука", flash_language: "язык" };
+    flash_top_k: "top-k", flash_language: "язык" };
   const changed = Object.entries(names).filter(([k]) => req[k] != null && req[k] !== "").map(([k, n]) => `${n} ${req[k]}`);
   if (req.flash_score) changed.push("сначала ноты");
   return (len.length ? `<div>Длина: ${esc(len.join(" · "))}</div>` : "") + (changed.length ? `<div>Изменено: ${esc(changed.join(" · "))}</div>` : "");

@@ -92,7 +92,6 @@ class GenerateRequest(BaseModel):
     flash_top_k: int | None = Field(None, ge=1, le=1000)
     flash_penalty: float | None = Field(None, ge=1, le=2)    # защита от зацикливания: штраф за повтор токена…
     flash_window: int | None = Field(None, ge=0, le=100)     # …среди стольких последних (25 токенов = 1 с)
-    flash_cfg: float | None = Field(None, ge=1, le=20)       # guidance диффузии
     flash_score: bool = False                                # сначала написать ноты (ABC), потом музыку
     flash_language: str = Field("", pattern="^([a-z]{2,3})?$")   # язык вокала в плане; пусто — по тексту
     format: str | None = None

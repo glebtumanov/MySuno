@@ -1,7 +1,8 @@
 """Подсказка к полю текста: какую разметку понимает модель.
 
 Источник каждого пункта указан честно: «doc» — руководство авторов Flash (docs/PROMPTING.md), «seen» — встречается в 200
-официальных примерах (acemusic/data/examples.json), «rare» — в примерах почти нет, результат не гарантирован.
+официальных примерах (acemusic/data/examples.json), «rare» — в примерах почти нет
+или есть только у инструменталов, результат не гарантирован. Подробный справочник с частотами: docs/lyric-tags.md.
 """
 from __future__ import annotations
 
@@ -16,14 +17,17 @@ GROUPS: list[tuple[str, str, list[tuple[str, str, str, str]]]] = [
         ("[Bridge]", "Бридж", "", "doc"),
         ("[Breakdown]", "Брейкдаун", "Аранжировка редеет, остаются бас и ударные", "doc"),
         ("[Final Chorus]", "Последний припев", "", "doc"),
+        ("[Climax]", "Кульминация", "В примерах только у инструменталов, в песне со словами не проверено", "rare"),
+        ("[Hook]", "Хук", "Тоже только у инструменталов. В песне со словами надёжнее [Chorus] или [Post-Chorus]", "rare"),
         ("[Outro]", "Концовка", "", "doc"),
     ]),
-    ("Без слов", "Раздел без строк под ним звучит как проигрыш", [
+    ("Без слов", "Раздел без строк под ним звучит как проигрыш. Если слов нет во всей песне, Flash эти теги отбросит: опишите структуру в поле описания", [
         ("[Instrumental Break]", "Проигрыш", "", "doc"),
-        ("[Guitar Solo]", "Гитарное соло", "Так же: [Saxophone Solo], [Piano Solo]", "doc"),
-        ("[Interlude]", "Интерлюдия", "", "doc"),
-        ("[Build]", "Нарастание", "", "seen"),
-        ("[Drop]", "Дроп", "Для танцевальной музыки", "seen"),
+        ("[Guitar Solo]", "Гитарное соло", "Так же: [Saxophone Solo]", "doc"),
+        ("[Interlude]", "Интерлюдия", "В примерах только у инструменталов. В песне со словами надёжнее [Instrumental Break]", "rare"),
+        ("[Build]", "Нарастание", "Тоже только у инструменталов. В песне со словами надёжнее уточнение: [Pre-Chorus - Build]", "rare"),
+        ("[Drop]", "Дроп", "Для танцевальной музыки. Два случая в примерах, оба у инструменталов", "rare"),
+        ("[Full Band Enters]", "Вступает весь состав", "Обычно после тихого вступления", "seen"),
     ]),
     ("Уточнение через дефис", "Самый прямой способ управлять разделом: кто поёт и что играет. Лучше по-английски", [
         ("[Verse 1 - Soft Male Vocal, Piano Only]", "Кто поёт и что играет", "", "doc"),
@@ -31,6 +35,13 @@ GROUPS: list[tuple[str, str, list[tuple[str, str, str, str]]]] = [
         ("[Verse 2 - Whispered Female Vocal]", "Куплет шёпотом", "", "doc"),
         ("[Chorus - Belted Vocal, Big Drums]", "Мощный припев", "", "seen"),
         ("[Bridge - Half-Time, Stripped Back]", "Тише и вдвое медленнее", "", "seen"),
+        ("[Verse 1 - Acoustic Guitar, Sparse]", "Скупая аранжировка", "Вместо гитары: Piano, Strings, Brass, Choir", "seen"),
+        ("[Pre-Chorus - Rising Strings, Snare Build]", "Нарастание к припеву", "Дробь малого барабана. Коротко: Build", "seen"),
+        ("[Chorus - Biggest Chorus, Full Band]", "Самый мощный припев", "Есть в 61 из 200 примеров", "seen"),
+        ("[Chorus - Gang Vocals, Full Band]", "Припев толпой", "Несколько голосов хором, как в панке", "seen"),
+        ("[Chorus - Driving Drums, Full Band]", "Напористые ударные", "", "seen"),
+        ("[Chorus - Four-on-the-Floor, Harmonies]", "Прямая бочка", "Удар на каждую долю: хаус, диско", "seen"),
+        ("[Chorus - Key Change, Full Band]", "Смена тональности", "Три случая в примерах, ещё четыре с Key Lift", "rare"),
         ("[Verse 1: Male Vocal]", "Партии в дуэте", "[Verse 2: Female Vocal], [Chorus: Male & Female Duet]", "seen"),
     ]),
     ("Голос", "Отдельной строкой перед нужными словами", [
@@ -54,6 +65,7 @@ GROUPS: list[tuple[str, str, list[tuple[str, str, str, str]]]] = [
         ("[Outro - Gentle Fade]", "Плавное затихание", "", "seen"),
         ("[Outro - Sustained Final Note]", "Последняя долгая нота", "", "seen"),
         ("[Instrumental fade out]", "Затухающий проигрыш", "", "seen"),
+        ("[Music fades out]", "Музыка затихает", "", "seen"),
         ("[Song ends abruptly]", "Резкий конец", "Когда обрыв и нужен. Плавное завершение тогда выключите", "seen"),
     ]),
 ]

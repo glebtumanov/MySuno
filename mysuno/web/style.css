@@ -26,6 +26,9 @@ h3 { margin: 14px 0 10px; font-size: 16px; }
 .muted { color: var(--muted); }
 .hint { color: var(--muted); font-size: 12.5px; margin: 6px 0 0; }
 .field-hint { margin: 0 0 14px; }
+.form-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.form-head h2 { margin: 0; flex: 1; }
+.form-head .btn { padding: 6px 12px; font-size: 13.5px; }
 .model-hint { margin: -6px 0 16px; }
 
 /* ---------- модель: у каждой свой неоновый цвет ---------- */

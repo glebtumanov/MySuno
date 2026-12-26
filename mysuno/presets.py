@@ -96,11 +96,13 @@ GENRE_LANGUAGE: dict[str, str] = {
 
 MOODS: list[tuple[str, str, str]] = [
     ("sad", "Грустное", "sad, melancholic"),
+    ("melancholic", "Меланхоличное", "melancholic, wistful, bittersweet"),
     ("happy", "Весёлое", "happy, upbeat"),
     ("energetic", "Энергичное", "energetic, powerful"),
     ("calm", "Спокойное", "calm, relaxing"),
     ("romantic", "Романтичное", "romantic, tender"),
     ("epic", "Эпичное", "epic, grand"),
+    ("dramatic", "Драматическое", "dramatic, intense, theatrical"),
     ("dark", "Мрачное", "dark, moody"),
     ("dreamy", "Мечтательное", "dreamy, ethereal"),
     ("nostalgic", "Ностальгическое", "nostalgic, warm"),
@@ -193,6 +195,7 @@ CAPTION_LIMIT = 500
 MOOD_CONFLICTS: list[tuple[str, str]] = [
     ("sad", "happy"), ("dark", "happy"), ("calm", "energetic"), ("calm", "epic"),
     ("dreamy", "energetic"), ("sad", "energetic"), ("ethereal", "energetic"),
+    ("melancholic", "happy"), ("melancholic", "energetic"), ("dramatic", "calm"),
 ]
 _HEAVY = ["metal", "hardrock", "punk", "grunge", "dnb", "dubstep", "trap", "edm"]
 GENRE_CONFLICTS: list[tuple[str, str]] = (

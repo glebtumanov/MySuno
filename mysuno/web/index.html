@@ -48,7 +48,11 @@
       </aside>
 
       <form class="card" id="genForm" autocomplete="off">
-        <h2>Новая композиция</h2>
+        <div class="form-head">
+          <h2>Новая композиция</h2>
+          <button type="button" class="btn" id="f-resetUndo" title="Вернуть всё, что было в форме до сброса" hidden>↶ Вернуть</button>
+          <button type="button" class="btn" id="f-reset" title="Очистить название, описание и текст песни и вернуть все настройки формы к значениям по умолчанию">Сбросить</button>
+        </div>
         <p class="hint model-hint" id="f-modelHint"></p>
 
         <div class="loaded-from" id="f-loaded" hidden>
@@ -210,11 +214,6 @@
                 <div class="adv-head">Top-k: <b data-val="f-flashTopK"></b>
                   <label class="auto" title="Значение авторов модели"><input type="checkbox" id="f-flashTopK-auto" checked> авто (100)</label></div>
                 <input type="range" id="f-flashTopK" min="1" max="500" step="1" value="100">
-              </div>
-              <div class="adv-item" title="Насколько строго рендер звука следует описанию. Больше 1 — вдвое больше вычислений; авторы оценивали модель на 1">
-                <div class="adv-head">Guidance звука: <b data-val="f-flashCfg"></b>
-                  <label class="auto" title="Значение авторов модели"><input type="checkbox" id="f-flashCfg-auto" checked> авто (1)</label></div>
-                <input type="range" id="f-flashCfg" min="1" max="10" step="0.5" value="1">
               </div>
               <label title="Язык, на котором поёт модель. Обычно она верно определяет его по тексту">Язык вокала
                 <select id="f-flashLang">

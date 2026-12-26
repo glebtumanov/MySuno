@@ -91,7 +91,7 @@ def request_options(req: dict[str, Any], settings: dict[str, Any]) -> dict[str, 
     music = {name: req[key] for key, name in MUSIC_SAMPLING.items() if req.get(key) is not None}
     if music:
         out["sampling"] = {"music": music}
-    for key, name in (("timesignature", "timesignature"), ("flash_language", "language"), ("flash_cfg", "cfg_scale")):
+    for key, name in (("timesignature", "timesignature"), ("flash_language", "language")):
         if req.get(key):
             out[name] = req[key]
     return out

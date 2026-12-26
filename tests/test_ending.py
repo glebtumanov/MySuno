@@ -93,9 +93,9 @@ class DurationTest(unittest.TestCase):
         self.assertIsNone(flash.request_options({"duration": 90, "duration_mode": "auto"}, settings)["duration"])
         self.assertFalse(flash.request_options({"duration": 90, "duration_mode": "exact"}, settings)["flexible"])
         full = flash.request_options({"flash_penalty": 1.3, "flash_window": 0, "flash_top_k": None, "timesignature": "3",
-                                      "flash_language": "ru", "flash_cfg": 2, "flash_score": True}, settings)
+                                      "flash_language": "ru", "flash_score": True}, settings)
         self.assertEqual(full["sampling"], {"music": {"penalty": 1.3, "window": 0}})
-        self.assertEqual((full["timesignature"], full["language"], full["cfg_scale"], full["abc"]), ("3", "ru", 2, True))
+        self.assertEqual((full["timesignature"], full["language"], full["abc"]), ("3", "ru", True))
 
     @unittest.skipUnless(flash.installed(), "Flash не установлена")
     def test_upstream_accepts_every_option(self):
@@ -106,7 +106,7 @@ class DurationTest(unittest.TestCase):
         self.assertEqual(set(flash.MUSIC_SAMPLING.values()), set(SAMPLING_DEFAULTS["music"]))
         out = validate_options({"caption": "x", **flash.request_options(
             {"duration": 60, "flash_penalty": 2, "flash_window": 100, "flash_top_k": 1000, "flash_top_p": .01,
-             "flash_temperature": .05, "flash_cfg": 20, "timesignature": "6", "flash_language": "uk"}, {})})
+             "flash_temperature": .05, "timesignature": "6", "flash_language": "uk"}, {})})
         self.assertEqual(out["sampling"]["music"], {"temperature": .05, "top_k": 1000, "top_p": .01, "penalty": 2, "window": 100})
         self.assertEqual(out["sampling"]["plan"], SAMPLING_DEFAULTS["plan"])
         source = (flash.config.FLASH_ROOT / "acemusic" / "lm" / "stages.py").read_text("utf-8")
