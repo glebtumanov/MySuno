@@ -140,7 +140,7 @@
           <div class="adv-grid">
             <div class="adv-item" title="Сколько вариантов сгенерировать, чтобы выбрать лучший: оценивается качество звука, соответствие описанию и разборчивость текста. Сохраняется только лучший. Варианты считаются по одному, поэтому время растёт вместе с их числом">
               <div class="adv-head">Вариантов: <b data-val="f-batch"></b></div>
-              <input type="range" id="f-batch" min="1" max="16" step="1" value="8" list="batch-ticks">
+              <input type="range" id="f-batch" min="1" max="16" step="1" value="1" list="batch-ticks">
               <datalist id="batch-ticks"><option value="1"></option><option value="4"></option><option value="8"></option><option value="12"></option><option value="16"></option></datalist>
             </div>
             <div class="adv-item" title="Сколько шагов модель тратит на звук. Больше — дольше, а на слух почти не меняется">
@@ -230,7 +230,7 @@
           <label class="gen-count" title="Сколько разных композиций создать: каждая — отдельная задача со своим seed">
             Композиций
             <select id="f-count">
-              <option>1</option><option selected>2</option><option>3</option><option>4</option>
+              <option selected>1</option><option>2</option><option>3</option><option>4</option>
               <option>5</option><option>6</option><option>8</option><option>10</option>
             </select>
           </label>
