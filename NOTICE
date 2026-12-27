@@ -1,0 +1,27 @@
+MySuno
+Copyright 2026 Gleb Tumanov
+
+The MySuno source code is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+------------------------------------------------------------------------------
+
+ACE Music v1 Flash is licensed under the ACE Music v1 Flash Community License Agreement, Copyright © 2026 TimeDomain, Inc. All Rights Reserved.
+
+MySuno makes music with ACE Music v1 Flash by ACE Music: https://acemusic.ai
+The full agreement, including the Acceptable Use Policy (Exhibit A), is in
+licenses/ACE-Music-v1-Flash-LICENSE.txt. It covers the model weights, not the MySuno code, and everyone who runs
+the model has to follow it.
+
+This repository does not contain the weights: setup.ps1 downloads them from the authors' page on Hugging Face,
+unmodified. The language model is derived from Qwen3.5-2B-Base (Apache License 2.0).
+
+------------------------------------------------------------------------------
+
+setup.ps1 also downloads these components. They are not part of this repository and keep their own licenses:
+
+  ACE-Music-V1-Flash source code          Apache-2.0           https://github.com/ACE-Music/ACE-Music-V1-Flash
+  Helsinki-NLP/opus-mt-ru-en (translator) CC-BY-4.0            https://huggingface.co/Helsinki-NLP/opus-mt-ru-en
+  openai/whisper-large-v3-turbo           MIT                  https://huggingface.co/openai/whisper-large-v3-turbo
+  mutagen (tags inside audio files)       GPL-2.0-or-later     https://github.com/quodlibet/mutagen
+
+Other Python packages are listed in requirements/; each has its own license.

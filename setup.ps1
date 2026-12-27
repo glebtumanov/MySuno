@@ -1,7 +1,7 @@
 # MySuno bootstrap (idempotent, no admin rights needed).
 # Usage:  powershell -ExecutionPolicy Bypass -File setup.ps1 [-SkipModels] [-FlashWsl]
 #   Installs Python, the libraries, ACE Music V1 Flash and its weights: ~15 GB of downloads.
-#   The weights are under the ACE Music v1 Flash Community License: read vendor\ACE-Music-V1-Flash\models\LICENSE.
+#   The weights are under the ACE Music v1 Flash Community License: read licenses\ACE-Music-v1-Flash-LICENSE.txt.
 #   -SkipModels  install everything except the weights.
 #   -FlashWsl    also run Flash in WSL2 (vLLM + Triton, about twice as fast; ~7 GB of downloads). Needs
 #                WSL2 with Ubuntu 24.04:  wsl --install -d Ubuntu-24.04  (as administrator, then restart).
@@ -72,6 +72,8 @@ Install-Environment $FlashDir "flash.lock"
 
 if (-not $SkipModels) {
     # 5. Flash weights. python -c, not hf.exe: Smart App Control may block unsigned console launchers
+    Write-Host "The model is ACE Music v1 Flash by ACE Music (https://acemusic.ai). By downloading it you accept its license:"
+    Write-Host "  licenses\ACE-Music-v1-Flash-LICENSE.txt  (free for personal use; do not imitate real singers without their consent)"
     Write-Host "[5/6] Downloading Flash weights (~10 GB, resumable) ..."
     $code = "import sys; from huggingface_hub import snapshot_download as d; " +
             "d('ACE-Music/ACE-Music-V1-Flash', revision=sys.argv[1], local_dir=sys.argv[2], " +
