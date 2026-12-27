@@ -115,6 +115,12 @@ class VoiceTest(unittest.TestCase):
         self.assertEqual(presets.voice_tags("none", ["bass"]), "")
         self.assertEqual(presets.voice_tags("male", ["нет такого"]), "")
 
+    def test_falsetto_is_a_register_not_a_voice_type(self):
+        """Фальцетом поёт и бас: тип голоса и регистр выбираются независимо."""
+        self.assertEqual(presets.voice_tags("male", ["falsetto", "bass"]), "very deep bass voice, falsetto")
+        self.assertEqual(presets.voice_tags("male", ["tenor", "hoarse", "nasal", "scream"]),
+                         "hoarse raspy, nasal, high tenor voice, high-pitched screaming rock vocals")
+
     def test_caption_has_the_voice(self):
         self.assertEqual(presets.build_caption(["rock"], [], "male", "x", ["hoarse"], limit=2000),
                          "rock, electric guitars, live drums, male vocals, male singer, hoarse raspy, x")

@@ -65,7 +65,7 @@ class GenerateRequest(BaseModel):
     genres: list[str] = []
     moods: list[str] = []
     vocal: str = "auto"
-    voice: list[str] = Field([], max_length=40)   # характеристики голоса (presets.VOICES)
+    voice: list[str] = Field([], max_length=60)   # характеристики голоса (presets.VOICES)
     instrumental: bool = False
     lyrics: str = Field("", max_length=4096)      # пусто — песня без слов
     duration: float = Field(60, ge=10, le=flash.MAX_SECONDS)

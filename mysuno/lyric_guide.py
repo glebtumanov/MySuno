@@ -38,6 +38,7 @@ GROUPS: list[tuple[str, str, list[tuple[str, str, str, str]]]] = [
         ("[Verse 1 - Acoustic Guitar, Sparse]", "Скупая аранжировка", "Вместо гитары: Piano, Strings, Brass, Choir", "seen"),
         ("[Pre-Chorus - Rising Strings, Snare Build]", "Нарастание к припеву", "Дробь малого барабана. Коротко: Build", "seen"),
         ("[Chorus - Biggest Chorus, Full Band]", "Самый мощный припев", "Есть в 61 из 200 примеров", "seen"),
+        ("[Chorus - Screamed Vocals, Full Band]", "Припев криком", "Куплеты остаются спетыми обычным голосом", "rare"),
         ("[Chorus - Gang Vocals, Full Band]", "Припев толпой", "Несколько голосов хором, как в панке", "seen"),
         ("[Chorus - Driving Drums, Full Band]", "Напористые ударные", "", "seen"),
         ("[Chorus - Four-on-the-Floor, Harmonies]", "Прямая бочка", "Удар на каждую долю: хаус, диско", "seen"),
@@ -50,7 +51,8 @@ GROUPS: list[tuple[str, str, list[tuple[str, str, str, str]]]] = [
         ("[Spoken Word]", "Речь без пения", "", "seen"),
         ("[Vocal Ad-libs]", "Импровизация голосом", "", "seen"),
         ("[humming]", "Мычание", "", "seen"),
-        ("[Scream]", "Крик", "Для тяжёлых жанров", "seen"),
+        ("[Scream]", "Крик", "Перед строкой, которую надо выкрикнуть; перед самим тегом — пустая строка", "seen"),
+        ("[Scream - Raw Male Scream]", "Отдельный вопль", "Следующей строкой — сам крик: Ааааааа!", "seen"),
         ("[laughing]", "Смех", "Один случай в примерах", "rare"),
     ]),
     ("Буквы и знаки", "", [

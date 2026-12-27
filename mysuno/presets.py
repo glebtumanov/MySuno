@@ -104,18 +104,31 @@ VOCALS: list[tuple[str, str, str, bool]] = [
 ]
 
 # Характеристики голоса: группа → (подпись, можно ли выбрать несколько, [(id, подпись, теги, кому подходит)]).
-# Слова взяты из описаний, на которых училась Flash (acemusic/data/examples.json): hoarse, raspy, breathy, belted…
-# Регистр модель соблюдает слабо (scripts/flash_voice_lab.py, 3 seed): «бас» ~103 Гц, «тенор» ~141 Гц при разбросе между seed
+# Большинство слов — из описаний, на которых училась Flash (acemusic/data/examples.json): raspy, husky, throaty, belted, shouted,
+# growled, seductive, playful, theatrical… Остальные (nasal, croon, twang, yodel…) — обычные музыкальные термины, в примерах их
+# нет. Замер (scripts/flash_voice_words_lab.py, 3 seed): growl заметен всегда (без сопровождения голос ниже, ~80 Гц против ~145),
+# у nasal разницы замеры не нашли. Остальные новые слова не измерены.
+# Характеристика действует на всю песню; чтобы крикнуть местами, есть теги (lyric_guide): [Scream] и др.
+# Тип голоса — это диапазон певца (бас, тенор), регистр — способ звукоизвлечения (грудной, фальцет): фальцетом поёт и бас.
+# Тип модель соблюдает слабо (scripts/flash_voice_lab.py, 3 seed): «бас» ~103 Гц, «тенор» ~141 Гц при разбросе между seed
 # до ±40 Гц. Формулировки авторов («deep low male vocals») и теги разделов не точнее — слова ниже дали самый ровный результат.
 # «Кому подходит» — m, f или пусто (любой голос): мужской бас женским вокалом не споёт.
 VOICES: list[tuple[str, str, bool, list[tuple[str, str, str, str]]]] = [
-    ("register", "Регистр", False, [
+    ("type", "Тип голоса", False, [
         ("bass", "Бас", "very deep bass voice", "m"),
         ("baritone", "Баритон", "rich low baritone voice", "m"),
         ("tenor", "Тенор", "high tenor voice", "m"),
+        ("countertenor", "Контртенор", "very high countertenor voice", "m"),
         ("contralto", "Контральто", "deep low contralto voice", "f"),
         ("mezzo", "Меццо-сопрано", "mezzo-soprano voice", "f"),
         ("soprano", "Сопрано", "high soprano voice", "f"),
+    ]),
+    ("register", "Регистр", False, [
+        ("chest", "Грудной", "full chest voice", ""),
+        ("head", "Головной", "light head voice", ""),
+        ("falsetto", "Фальцет", "falsetto", ""),
+        ("fry", "Штробас", "creaky vocal fry", ""),
+        ("whistle", "Свистковый", "extremely high whistle notes", ""),
     ]),
     ("age", "Возраст", False, [
         ("young", "Молодой", "young youthful voice", ""),
@@ -124,26 +137,47 @@ VOICES: list[tuple[str, str, bool, list[tuple[str, str, str, str]]]] = [
     ]),
     ("timbre", "Тембр", True, [
         ("hoarse", "Хриплый", "hoarse raspy", ""),
-        ("gritty", "С надрывом", "gritty", ""),
+        ("gravelly", "С песком", "rough gravelly", ""),
+        ("gritty", "Грубоватый", "gritty", ""),
         ("smoky", "Прокуренный", "smoky husky", ""),
-        ("thin", "Тонкий", "thin light", ""),
-        ("deep", "Глубокий", "deep resonant", ""),
-        ("warm", "Тёплый", "warm", ""),
-        ("clear", "Звонкий", "bright clear", ""),
-        ("velvet", "Бархатный", "smooth velvety", ""),
-        ("breathy", "С придыханием", "breathy airy", ""),
+        ("throaty", "Гортанный", "throaty", ""),
         ("nasal", "Гнусавый", "nasal", ""),
+        ("piercing", "Пронзительный", "piercing shrill", ""),
+        ("clear", "Звонкий", "bright clear", ""),
+        ("thin", "Тонкий", "thin light", ""),
+        ("sweet", "Сладкий", "sweet tender", ""),
+        ("breathy", "С придыханием", "breathy airy", ""),
+        ("warm", "Тёплый", "warm", ""),
+        ("velvet", "Бархатный", "smooth velvety", ""),
+        ("deep", "Глубокий", "deep resonant", ""),
+        ("dark", "Тёмный", "dark brooding", ""),
     ]),
-    ("manner", "Манера", True, [
-        ("whisper", "Шёпот", "whispered vocals", ""),
+    ("manner", "Подача", True, [
         ("soft", "Нежно", "soft gentle intimate singing", ""),
         ("power", "Мощно", "powerful belted vocals", ""),
-        ("falsetto", "Фальцет", "falsetto", ""),
         ("soulful", "Душевно", "soulful emotional delivery", ""),
-        ("opera", "Оперно", "operatic singing", ""),
-        ("rap", "Речитатив", "rhythmic rap delivery", ""),
+        ("anguished", "С надрывом", "anguished voice cracking with emotion", ""),
+        ("snarl", "Дерзко", "snarling sneering rebellious delivery", ""),
+        ("sultry", "Томно", "sultry seductive delivery", ""),
+        ("playful", "Игриво", "playful delivery", ""),
+        ("theatrical", "Театрально", "theatrical dramatic delivery", ""),
+        ("laidback", "Расслабленно", "relaxed laid-back delivery", ""),
+        ("detached", "Отстранённо", "cool detached deadpan delivery", ""),
+    ]),
+    ("technique", "Приём", True, [
+        ("scream", "Крик на всю песню", "high-pitched screaming rock vocals", ""),
+        ("growl", "Гроул", "deep guttural growled vocals", ""),
+        ("shout", "Выкрики", "raw shouted vocals", ""),
+        ("whisper", "Шёпот", "whispered vocals", ""),
         ("spoken", "Говорит", "spoken word delivery", ""),
-        ("scream", "Крик / гроул", "aggressive screamed and growled vocals", ""),
+        ("rap", "Речитатив", "rhythmic rap delivery", ""),
+        ("croon", "Крунинг", "smooth crooning", ""),
+        ("opera", "Оперно", "operatic singing", ""),
+        ("vibrato", "Вибрато", "expressive vibrato", ""),
+        ("melisma", "Мелизмы", "melismatic vocal runs", ""),
+        ("twang", "Кантри-твэнг", "country twang vocals", ""),
+        ("chant", "Нараспев", "chanted vocals", ""),
+        ("yodel", "Йодль", "yodeling", ""),
         ("robot", "Робот / автотюн", "robotic auto-tuned vocals", ""),
     ]),
 ]
@@ -162,7 +196,7 @@ def voice_tags(vocal: str, voice: list[str]) -> str:
     for group, _, many, items in VOICES:
         fits = [tags for i, _, tags, only in items if i in voice and not (sex and only and only != sex)]
         chosen[group] = fits if many else fits[:1]
-    return ", ".join(t for group in ("timbre", "age", "register", "manner") for t in chosen[group])
+    return ", ".join(t for group in ("timbre", "age", "type", "register", "manner", "technique") for t in chosen[group])
 
 
 _GENRE_TAGS = {g[0]: g[2] for g in GENRES}
