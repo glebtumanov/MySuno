@@ -163,16 +163,31 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(json.loads(self.store.read_text("utf-8"))["jobs"], [])
         self.assertTrue(b["track_ids"])
 
-    def test_history_limit_spares_unheard(self):
+    def test_songs_never_leave_the_list_by_themselves(self):
+        """Ни прослушивание, ни длинная очередь, ни перезапуск не убирают готовые песни из плеера."""
         manager = self.server()
-        jobs = [self.ready(manager, str(i)) for i in range(HISTORY_LIMIT + 3)]
-        self.assertEqual(len(manager.list()), HISTORY_LIMIT + 3)
-        for job in jobs[:5]:
+        songs = [self.ready(manager, str(i)) for i in range(HISTORY_LIMIT + 3)]
+        for job in songs:
             manager.mark_heard(job["track_ids"][0])
-        self.ready(manager, "ещё")
-        left = {j["id"] for j in manager.list()}
-        self.assertEqual(len(left), HISTORY_LIMIT)
-        self.assertTrue(left >= {j["id"] for j in jobs[5:]})
+        manager.pause(finish_current=True)
+        for i in range(HISTORY_LIMIT + 3):
+            manager.submit({"title": f"ждёт {i}"})
+        ids = {j["id"] for j in songs}
+        self.assertLessEqual(ids, {j["id"] for j in manager.list()})
+        manager.close()
+        again = self.server()
+        again.submit({"title": "ещё"})
+        left = {j["id"]: j for j in again.list()}
+        self.assertLessEqual(ids, left.keys())
+        self.assertFalse(any(left[i]["unheard"] for i in ids))
+
+    def test_old_failures_leave_the_list(self):
+        manager = self.server(start=False)
+        failed = [manager.submit({"title": str(i)}).id for i in range(HISTORY_LIMIT + 3)]
+        for job_id in failed:
+            manager.cancel(job_id)
+        last = manager.submit({"title": "ещё"}).id
+        self.assertEqual([j["id"] for j in manager.list()], [last, *reversed(failed[3:])])
 
     def test_clearing_heard_tracks(self):
         manager = self.server()

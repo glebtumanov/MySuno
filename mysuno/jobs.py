@@ -27,7 +27,7 @@ from . import __version__, caption, config, files, metadata, presets
 from .engine import Cancelled, Engine
 from .library import Library
 
-HISTORY_LIMIT = 30
+HISTORY_LIMIT = 30         # сколько закончившихся ничем задач (ошибка, отмена) помнить
 CLOSE_TIMEOUT = 5          # с: сколько ждать остановки генерации при выключении сервера
 STAGES = {"queued": "В очереди", "done": "Готово", "error": "Ошибка", "cancelled": "Отменено", "interrupted": "Прервано"}
 RETRYABLE = ("interrupted", "error", "cancelled")
@@ -295,9 +295,9 @@ class JobManager:
             self._save()
 
     def _trim(self) -> None:
-        """Старые задачи уходят из списка сами — кроме прерванных и тех, чьи треки ещё не послушали."""
-        spare = [j.id for j in self._jobs.values() if j.status in ("done", "error", "cancelled") and not j.unheard()]
-        for job_id in spare[: max(0, len(self._jobs) - HISTORY_LIMIT)]:
+        """Сами из списка уходят только старые задачи без песен. Песни, и послушанные тоже, убирает лишь пользователь."""
+        spare = [j.id for j in self._jobs.values() if j.status in ("done", "error", "cancelled") and not j.track_ids]
+        for job_id in spare[:-HISTORY_LIMIT]:
             del self._jobs[job_id]
 
     # ---- worker ----
