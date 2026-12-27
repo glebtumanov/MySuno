@@ -153,8 +153,8 @@ class WslTest(unittest.TestCase):
 
     def test_dead_host_repeats_the_song_but_not_after_cancel(self):
         eng = engine.Engine()
-        with mock.patch.object(eng, "_generate", side_effect=[flash_wsl.HostDied("x"), {"tracks": []}]) as run:
-            self.assertEqual(eng.generate({}, {}, lambda *_: None, self.tmp), {"tracks": []})
+        with mock.patch.object(eng, "_generate", side_effect=[flash_wsl.HostDied("x"), {"track": 1}]) as run:
+            self.assertEqual(eng.generate({}, {}, lambda *_: None, self.tmp), {"track": 1})
             self.assertEqual(run.call_count, 2)
 
         def cancelled(*_, **__):
@@ -202,13 +202,12 @@ class GenerateTest(unittest.TestCase):
                 mock.patch.object(flash, "save", side_effect=lambda audio, path: path.write_bytes(b"x")):
             return eng.generate({"prompt": "rain", **req}, settings, lambda *_: None, Path(tmp) / "job")
 
-    def test_variants_have_consecutive_seeds(self):
+    def test_song_repeats_the_chosen_seed(self):
         model = FakeFlash(tone())
-        result = self.run_song(model, batch=3, seed=2**32 - 1, format="wav")
-        self.assertEqual([t["seed"] for t in result["tracks"]], [2**32 - 1, 0, 1])
-        self.assertTrue(all(t["path"].endswith(".wav") for t in result["tracks"]))
+        result = self.run_song(model, seed=2**32 - 1, format="wav")
+        self.assertEqual((result["track"]["seed"], Path(result["track"]["path"]).name), (2**32 - 1, "track.wav"))
         self.assertEqual((model.asked[0]["lyrics"], model.asked[0]["caption"]), ("[Instrumental]", "rain, instrumental"))
-        self.assertEqual(result["tracks"][0]["generation"]["ace"]["duration_natural"], 5.0)
+        self.assertEqual(result["track"]["generation"]["ace"]["duration_natural"], 5.0)
         json.dumps(result)
 
     def test_noise_is_rendered_again_with_the_new_seed(self):
@@ -216,22 +215,15 @@ class GenerateTest(unittest.TestCase):
         model = FakeFlash(noise, tone())
         result = self.run_song(model)
         self.assertEqual((len(model.asked), result["stages"]["noise_retries"]), (2, 1))
-        self.assertEqual(result["tracks"][0]["seed"], model.asked[1]["seed"])
-        for req in ({"seed": 5}, {"batch": 2}, {"guard": False}):   # выбранный seed и пакет не трогаем
+        self.assertEqual(result["track"]["seed"], model.asked[1]["seed"])
+        for req in ({"seed": 5}, {"guard": False}):   # выбранный seed не трогаем
             self.assertEqual(self.run_song(FakeFlash(noise), **req)["stages"]["noise_retries"], 0)
 
     def test_out_of_memory_is_repeated_once_in_safe_mode(self):
         eng = engine.Engine()
-        with mock.patch.object(eng, "_generate", side_effect=[RuntimeError("CUDA out of memory"), {"tracks": []}]):
-            self.assertEqual(eng.generate({}, {}, lambda *_: None, Path(".")), {"tracks": []})
+        with mock.patch.object(eng, "_generate", side_effect=[RuntimeError("CUDA out of memory"), {"track": 1}]):
+            self.assertEqual(eng.generate({}, {}, lambda *_: None, Path(".")), {"track": 1})
         self.assertTrue(eng._safe_mode)
-
-    def test_ranking_keeps_the_best(self):
-        scores = iter([{"CE": c, "PQ": 7, "CE_p10": 6, "noise_ratio": 0, "static": 0} for c in (6, 8, 7)])
-        with mock.patch.object(engine.quality, "score_file", side_effect=lambda *_, **__: next(scores)), \
-                mock.patch.object(engine.quality, "clap_similarity", return_value=.5):
-            result = self.run_song(FakeFlash(tone()), batch=3, seed=10, rank=True)
-        self.assertEqual([(t["seed"], t["score"]["rank"]) for t in result["tracks"]], [(11, 1)])
 
 
 class HelpersTest(unittest.TestCase):

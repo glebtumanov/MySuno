@@ -19,7 +19,7 @@ import numpy as np  # noqa: E402
 import soundfile as sf  # noqa: E402
 
 from flash_voice_lab import pitch  # noqa: E402
-from mysuno import config, flash_wsl, presets, quality  # noqa: E402
+from mysuno import config, flash_wsl, presets, quality, sung  # noqa: E402
 
 OUT = config.DATA / "lab" / "voice_words"
 SECONDS = 30
@@ -70,30 +70,38 @@ def generate(seeds: list[str]) -> None:
         client.close()
 
 
-def clap(audio: np.ndarray, sr: int) -> dict[str, float]:
+def clap_model():
+    """CLAP: насколько звук похож на словесное описание. Скачивается при первом запуске (~1.1 ГБ)."""
+    from transformers import ClapModel, ClapProcessor
+
+    name = "laion/clap-htsat-unfused"
+    return ClapProcessor.from_pretrained(name), ClapModel.from_pretrained(name).eval().to("cuda")
+
+
+def clap(proc, model, audio: np.ndarray, sr: int) -> dict[str, float]:
     """Насколько звук ближе к описанию характеристики, чем к нейтральному «поёт мужчина» (один проход на все описания)."""
     import torch
 
     mono = audio.mean(1)
     pieces = [mono[int(i):int(i) + 10 * sr] for i in np.linspace(0, max(len(mono) - 10 * sr, 0), 4)]
-    proc, model, dev = quality._get_clap("cuda")
     inputs = proc(text=[NEUTRAL, *CLAP.values()], audios=pieces, sampling_rate=sr, return_tensors="pt", padding=True)
     with torch.inference_mode():
-        out = model(**{k: v.to(dev) for k, v in inputs.items()})
+        out = model(**inputs.to("cuda"))
     neutral, *near = (out.audio_embeds @ out.text_embeds.T).mean(0).tolist()
     return {f"clap_{k}": v - neutral for k, v in zip(CLAP, near)}
 
 
-def measure(path: Path) -> dict:
+def measure(path: Path, proc, model) -> dict:
     audio, sr = sf.read(path, dtype="float32", always_2d=True)
     power = np.abs(np.fft.rfft(audio.mean(1))) ** 2
     freqs = np.fft.rfftfreq(len(audio), 1 / sr)
     f0 = pitch(audio, sr)
+    text = [w for line in sung.lines(LYRICS) for w in line]
     return {"f0": float(np.median(f0)) if f0 else 0.0,           # Гц; верно только без сопровождения
             "tonal": len(f0) / (len(audio) / sr / 0.032),        # доля чистого тона: крик и гроул её снижают
             "bright": float(power[(freqs > 2000) & (freqs < 8000)].sum() / power[(freqs > 80) & (freqs < 8000)].sum()),
-            "words": quality.lyrics_match(quality.transcribe(path, language="en"), LYRICS)["coverage"],
-            **clap(audio, sr)}
+            "words": len(sung._align(text, [w for w, _ in quality.heard(audio, sr, language="en")])) / len(text),
+            **clap(proc, model, audio, sr)}
 
 
 def embedded(path: Path) -> str:
@@ -128,7 +136,8 @@ def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     if not args.measure:
         generate(args.seeds.split(","))
-    rows = {p.stem: measure(p) for p in sorted(OUT.glob("*__s*.flac"))}
+    clap_parts = clap_model()
+    rows = {p.stem: measure(p, *clap_parts) for p in sorted(OUT.glob("*__s*.flac"))}
     (OUT / "results.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1), "utf-8")
     page(rows)
     keys = list(next(iter(rows.values())))

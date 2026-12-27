@@ -25,8 +25,6 @@ def main() -> None:
         for seconds in (30, 60, 120, 240):
             run(f"{seconds} с", duration=seconds)
         run("120 с, 100 шагов", duration=120, steps=100)
-        run("60 с, 2 варианта", duration=60, batch=2)
-        run("60 с, лучший из 4", duration=60, batch=4, rank=True)
     finally:
         delete_tracks(created)
 

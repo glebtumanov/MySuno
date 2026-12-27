@@ -404,30 +404,10 @@ function syncChips() {
   fitForm();
 }
 
-/* Режимы качества: сколько вариантов генерировать; если их больше одного, лучший выбирается автоматически */
-const QUALITY = {
-  fast: { batch: 1, hint: "Один вариант. Если получится «каша» или статичный дрон — движок сам перегенерирует." },
-  good: { batch: 4, hint: "4 варианта, лучший выбирается автоматически: оценка качества звука + соответствие описанию + разборчивость текста." },
-  max: { batch: 8, hint: "8 вариантов с автоматическим выбором лучшего. Дольше, но надёжнее всего против «каши»." },
-};
-
-function syncQuality() {
-  const n = Number($("#f-batch").value), match = Object.keys(QUALITY).find((k) => QUALITY[k].batch === n);
-  $$("#qualitySeg button").forEach((b) => b.classList.toggle("on", b.dataset.q === match));
-  $("#qualityHint").textContent = match ? QUALITY[match].hint : "";
-  $("#qualitySum").textContent = match ? $(`#qualitySeg [data-q="${match}"]`).textContent : `вариантов: ${n}`;
-}
-
 function initCreate() {
   const p = S.presets;
   $("#f-duration").max = S.settings.max_duration;
   restoreAdv();
-  syncQuality();
-  $("#qualitySeg").addEventListener("click", (e) => {
-    const b = e.target.closest("button");
-    if (b) { setOpt("#f-batch", QUALITY[b.dataset.q].batch); syncQuality(); saveAdv(); }
-  });
-  $("#f-batch").addEventListener("input", syncQuality);
   for (const sel of [...Object.values(ADV_FIELDS), ...Object.values(ADV_CHECKS)]) {
     $(sel).addEventListener("change", () => {
       if (sel === "#f-folder") S.prefFolder = $(sel).value;
@@ -468,7 +448,7 @@ $("#lyricsFixBtn").addEventListener("click", async () => {
 const MODEL_RANGES = { flash_penalty: "#f-flashPenalty", flash_window: "#f-flashWindow", flash_temperature: "#f-flashTemp",
   flash_top_p: "#f-flashTopP", flash_top_k: "#f-flashTopK" };
 const ADV_FIELDS = {
-  batch: "#f-batch", seed: "#f-seed", steps: "#f-steps", bpm: "#f-bpm", format: "#f-format", folder: "#f-folder", count: "#f-count",
+  seed: "#f-seed", steps: "#f-steps", bpm: "#f-bpm", format: "#f-format", folder: "#f-folder", count: "#f-count",
   key: "#f-key", meter: "#f-meter", ...MODEL_RANGES, flash_language: "#f-flashLang",
 };
 const ADV_CHECKS = { flash_score: "#f-flashScore", fade_end: "#f-fade" };
@@ -605,7 +585,7 @@ async function onGenerate(e) {
 
 /* Содержимое формы «Создать» в виде запроса генерации (оно же сохраняется как состояние формы) */
 function createFormState() {
-  const text = $("#f-prompt").value, batch = Number($("#f-batch").value);
+  const text = $("#f-prompt").value;
   return {
     title: $("#f-title").value.trim(),
     ...parseGenres(text),
@@ -623,7 +603,6 @@ function createFormState() {
     flash_score: $("#f-flashScore").checked,
     steps: numOrNull("#f-steps"),
     seed: numOrNull("#f-seed"),
-    batch, rank: batch > 1,
     bpm: numOrNull("#f-bpm"),
     format: $("#f-format").value || null,
     folder: $("#f-folder").value,
@@ -646,8 +625,7 @@ function applyRequestToForm(req) {
   for (const [k, sel] of Object.entries(MODEL_RANGES)) setOpt(sel, req[k]);
   $("#f-flashLang").value = req.flash_language || "";
   $("#f-flashScore").checked = !!req.flash_score;
-  setOpt("#f-steps", req.steps); setOpt("#f-seed", req.seed); setOpt("#f-batch", req.batch || 1); setOpt("#f-bpm", req.bpm);
-  syncQuality();
+  setOpt("#f-steps", req.steps); setOpt("#f-seed", req.seed); setOpt("#f-bpm", req.bpm);
   setSeg("#f-format", req.format);
   if (req.folder !== undefined) {
     S.prefFolder = req.folder || "";
@@ -657,7 +635,7 @@ function applyRequestToForm(req) {
 }
 
 /* ===== сброс формы «Создать» ===== */
-const FORM_DEFAULTS = { batch: QUALITY.fast.batch, folder: "" };   // остальное applyRequestToForm подставляет само
+const FORM_DEFAULTS = { folder: "" };   // остальное applyRequestToForm подставляет само
 let formUndo = null;   // форма до сброса или загрузки JSON и сразу после: вернуть можно, пока в ней ничего не изменили
 
 /* Всё содержимое формы как набрано: текст песни виден и при «Без вокала» */
@@ -695,7 +673,7 @@ $("#f-undo").addEventListener("click", () => {
 
 /* ===== параметры песни в JSON: выгрузка и загрузка (как писать такой файл — docs/song-json.md) ===== */
 $("#f-export").addEventListener("click", () => {
-  const { prompt_text, rank, count, ...form } = formSnapshot();   // prompt_text и rank выводятся из остального
+  const { prompt_text, count, ...form } = formSnapshot();   // prompt_text выводится из остального
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([JSON.stringify({ ...form, count: Number(count) }, null, 2) + "\n"], { type: "application/json" }));
   link.download = `${form.title.replace(/[\\/:*?"<>|\s]+/g, " ").trim() || "Песня"}.json`;
@@ -703,11 +681,11 @@ $("#f-export").addEventListener("click", () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 10000);
 });
 
-/* Чего в файле нет, то становится значением по умолчанию. Кроме числа вариантов и композиций, формата и папки: они не о самой
+/* Чего в файле нет, то становится значением по умолчанию. Кроме числа композиций, формата и папки: они не о самой
    песне и остаются как в форме */
 function loadSong({ form: song, notes, saved }) {
-  const { batch, format, folder, count } = formSnapshot();
-  const { count: newCount = count, ...form } = { batch, format, folder, ...song };
+  const { format, folder, count } = formSnapshot();
+  const { count: newCount = count, ...form } = { format, folder, ...song };
   replaceForm(form, { count: String(newCount), loaded: `<div>Загружены параметры из JSON${form.title ? `: «${esc(form.title)}»` : ""}</div>`
     + (saved ? `<div>Сохранено: ${esc(saved)}</div>` : "") + notes.map((n) => `<div>⚠ ${esc(n)}</div>`).join("") });
   scheduleUiSave();
@@ -765,14 +743,14 @@ const reuseButton = (attr) => `<button class="btn icon" ${attr}="reuse" title="�
 const MODEL = "ace-music-v1-flash";
 const isForeign = (t) => !!t.model && t.model !== MODEL;   // трек прежних моделей, вернувшийся из корзины или с другого компьютера
 
-/* Тот же запрос с тем же seed и одним вариантом даёт точную копию. Если копия невозможна, в форму вместо seed идут темп и
-   тональность, которые выбрала модель: новые варианты выйдут ближе к треку */
+/* Тот же запрос с тем же seed даёт точную копию. Если копия невозможна, в форму вместо seed идут темп и
+   тональность, которые выбрала модель: новые песни выйдут ближе к треку */
 function loadTrack(t) {
   const req = { ...t.params.request }, ace = (t.params.generation || {}).ace || {}, sung = (t.lyrics || "").trim();
   // До появления мягкой длительности она была жёстким пределом, конец не обрабатывался, а длинное описание обрезалось
   const old = req.duration_mode === undefined;
   const cut = old && (t.caption || "").length > 400, exact = !cut && !isForeign(t);
-  if (exact) Object.assign(req, { seed: t.seed ?? ace.seed, batch: 1 }, old ? { duration_mode: "exact", fade_end: false } : {});
+  if (exact) Object.assign(req, { seed: t.seed ?? ace.seed }, old ? { duration_mode: "exact", fade_end: false } : {});
   else Object.assign(req, { seed: null, bpm: posNum(req.bpm) || posNum(ace.bpm), keyscale: realKey(req.keyscale) || realKey(ace.keyscale) });
   if (exact) $("#f-count").value = "1";   // вторая композиция получила бы другой seed
   if (isForeign(t)) req.steps = null;
@@ -783,8 +761,8 @@ function loadTrack(t) {
   showView("create");
   const facts = [exact ? `seed ${req.seed}` : "", posNum(ace.bpm) ? `BPM ${posNum(ace.bpm)}` : ""].filter(Boolean).join(" · ");
   $("#f-loaded .lf-text").innerHTML = `<div>Загружены параметры трека «${esc(t.title)}»${facts ? `: ${esc(facts)}` : ""}</div><div>${exact
-    ? "Один вариант с seed этого трека — получится точно он. Для новых вариантов очистите seed."
-    : `Точно повторить этот трек нельзя: ${isForeign(t) ? "он сделан другой моделью" : "его длинное описание тогда обрезалось, а теперь модель читает его целиком"}. Получатся новые варианты в том же духе.`}</div>`;
+    ? "С seed этого трека получится точно он. Чтобы получить новую песню, очистите seed."
+    : `Точно повторить этот трек нельзя: ${isForeign(t) ? "он сделан другой моделью" : "его длинное описание тогда обрезалось, а теперь модель читает его целиком"}. Получатся новые песни в том же духе.`}</div>`;
   $("#f-loaded").hidden = false;
 }
 
@@ -1140,27 +1118,28 @@ function fitForm() {
 const AUTO_STEPS = 16;       // сколько шагов модель делает при «авто»
 const SLOW_SECONDS = 600;    // с какой длительности счёта предупреждать
 
-/* Примерное время счёта, с: на каждую секунду песни — постоянная часть (LM, декодер, оценка) и цена шага диффузии.
+/* Примерное время счёта, с: на каждую секунду песни — постоянная часть (LM, декодер) и цена шага диффузии.
    Замеры на RTX 5070 Ti; поправку на эту видеокарту и на то, что песни со словами выходят длиннее заказанного, даёт pace. */
 function estimateSeconds(cost) {
   return rawSeconds(cost, S.engine?.plan?.flash_engine) * (pace[cost.sung] ?? pace[!cost.sung] ?? 1);
 }
 
-function rawSeconds({ duration, batch, steps }, engine) {
+function rawSeconds({ duration, steps }, engine) {
   steps = steps || AUTO_STEPS;
   if (steps > 30) steps = (steps + 1) / 2;   // дальше считает солвер ab3: один вызов модели на шаг, а не два (flash.sampler)
   const [base, step] = engine === "wsl" ? [0.185, 0.0047] : [0.36, 0.0092];
-  return (duration || 60) * (batch || 1) * (base + step * steps);
+  return (duration || 60) * (base + step * steps);
 }
 
-/* Во сколько раз последние песни считались дольше формулы: медиана, отдельно со словами (true) и без (false) */
+/* Во сколько раз последние песни считались дольше формулы: медиана, отдельно со словами (true) и без (false); без загрузки модели.
+   Прежние треки, выбранные из нескольких (batch), не годятся: их время — на всю пачку */
 const pace = {}, PACE_TRACKS = 10;
 function measurePace(tracks) {
-  const recent = tracks.filter((t) => t.gen_seconds > 0 && t.params.plan?.flash_engine && t.params.request)
+  const recent = tracks.filter((t) => t.params.stages?.generate_music > 0 && t.params.plan?.flash_engine && t.params.request && !(t.params.request.batch > 1))
     .sort((a, b) => b.created_at - a.created_at);
   for (const sung of [true, false]) {
     const ratios = recent.filter((t) => isSung(t.params.request) === sung).slice(0, PACE_TRACKS)
-      .map((t) => t.gen_seconds / rawSeconds(t.params.request, t.params.plan.flash_engine)).sort((a, b) => a - b);
+      .map((t) => t.params.stages.generate_music / rawSeconds(t.params.request, t.params.plan.flash_engine)).sort((a, b) => a - b);
     pace[sung] = ratios[Math.floor(ratios.length / 2)];
   }
 }
@@ -1174,14 +1153,13 @@ function humanTime(sec) {
 
 function formWarnings() {
   const out = [], steps = numOrNull("#f-steps") ?? AUTO_STEPS, duration = Number($("#f-duration").value);
-  const batch = Number($("#f-batch").value), count = Number($("#f-count").value);
-  const sung = isSung({ lyrics: $("#f-lyrics").value, vocal: S.vocal });
-  const total = estimateSeconds({ duration, batch, steps, sung }) * count;
+  const count = Number($("#f-count").value), sung = isSung({ lyrics: $("#f-lyrics").value, vocal: S.vocal });
+  const total = estimateSeconds({ duration, steps, sung }) * count;
   if (total >= SLOW_SECONDS) {
-    const what = [count > 1 ? `композиций: ${count}` : "", batch > 1 ? `вариантов: ${batch}` : "", `длительность ${fmtTime(duration)}`, `шагов: ${steps}`];
-    const light = estimateSeconds({ duration, batch: 1, steps: Math.min(steps, AUTO_STEPS), sung });
+    const what = [count > 1 ? `композиций: ${count}` : "", `длительность ${fmtTime(duration)}`, `шагов: ${steps}`];
+    const light = estimateSeconds({ duration, steps: Math.min(steps, AUTO_STEPS), sung });
     out.push(`Это займёт примерно ${humanTime(total)} (${what.filter(Boolean).join(", ")}).`
-      + (total > light * 1.5 ? ` Одна композиция без выбора лучшего${steps > AUTO_STEPS ? " и с шагами «авто»" : ""} — около ${humanTime(light)}` : ""));
+      + (total > light * 1.5 ? ` Одна композиция${steps > AUTO_STEPS ? " с шагами «авто»" : ""} — около ${humanTime(light)}` : ""));
   }
   if (steps > 32) out.push(`Шагов: ${steps}. Модель рассчитана на ${AUTO_STEPS}: по замерам звук почти не меняется, а ждать дольше`);
   else if (steps < 8) out.push(`Шагов: ${steps}. Модель рассчитана на ${AUTO_STEPS}, при таком числе звук может выйти грубым`);
@@ -1612,17 +1590,6 @@ $("#folderList").addEventListener("drop", (e) => {
 });
 document.addEventListener("dragend", () => { S.dragging = null; $$("#folderList li.drop").forEach((x) => x.classList.remove("drop")); });
 
-/* Оценка варианта при автоматическом выборе лучшего: «лучший из 8 · итог 8.4 · CE 7.9 · соответствие 0.47 · текст 91%» */
-function scoreText(p) {
-  const s = p && p.score;
-  if (!s) return "";
-  const parts = [`итог ${s.total}`, `CE ${s.CE}`, `PQ ${s.PQ}`, `соответствие описанию ${s.clap}`];
-  if (s.lyrics_score !== undefined) parts.push(`разборчивость текста ${Math.round(s.lyrics_score * 100)}%`);
-  if (s.noise_ratio > 0) parts.push(`шумовых окон ${Math.round(s.noise_ratio * 100)}%`);
-  const rank = s.rank ? `вариант №${esc(s.rank)} по оценке · ` : "";
-  return `<div>Качество: ${rank}${esc(parts.join(" · "))}</div>`;
-}
-
 /* Фактические параметры, с которыми модель сделала трек */
 function genText(p) {
   const a = p.generation && p.generation.ace;
@@ -1674,7 +1641,6 @@ function detailsBox(t) {
     ${t.external ? `<div>Файл создан не в MySuno — параметров генерации нет.${t.caption ? ` Жанр: ${esc(t.caption)}` : ""}</div>` : `
     <div>Запрос: ${esc(t.prompt || "—")}</div>
     <div>Описание для модели: ${esc(t.caption || "—")}</div>`}
-    ${scoreText(p)}
     ${t.external ? "" : `<div>Seed: ${esc(t.seed ?? "—")} · генерация ${esc(t.gen_seconds ?? "?")} с</div>`}
     ${isForeign(t) ? `<div>Модель: ${esc(t.model)}</div>` : ""}
     ${genText(p)}

@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import soundfile as sf  # noqa: E402
 
-from mysuno import config, ending, flash_wsl, quality  # noqa: E402
+from mysuno import config, ending, flash_wsl, quality, sung  # noqa: E402
 
 OUT = config.DATA / "lab" / "flash_ending"
 TAGS = {"none": "", "fade": "\n\n[Outro - Instrumental, Gentle Fade]", "end": "\n\n[Outro - Sustained Final Note]\n\n[End]"}
@@ -58,11 +58,10 @@ def main() -> None:
         client.close()
     for row, song in done:   # Whisper — после выгрузки Flash
         audio, sr = sf.read(OUT / f"{row['key']}.flac")
-        tail = OUT / "tmp" / "tail.wav"
-        sf.write(tail, audio[-60 * sr:], sr)
-        heard = quality.transcribe(tail)
-        row["end_words"] = round(quality.lyrics_match(heard, last_lines(song["lyrics"]))["coverage"], 2)
-        row["heard"] = heard[-160:]
+        heard = [w for w, _ in quality.heard(audio[-60 * sr:], sr)]
+        text = sung.words(last_lines(song["lyrics"]))
+        row["end_words"] = round(len(sung._align(text, heard)) / len(text), 2)
+        row["heard"] = " ".join(heard)[-160:]
         print(row["key"], row["seconds"], "abrupt" if row["abrupt"] else "ok", row["tail_db"], row["end_words"], row["heard"], flush=True)
     with (OUT / "results.jsonl").open("a", encoding="utf-8") as f:
         f.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row, _ in done)

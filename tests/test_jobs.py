@@ -33,8 +33,8 @@ class FakeEngine:
                 raise Cancelled()
         if req.get("fail"):
             raise RuntimeError("сломалось")
-        track = {"path": str(out_dir / "track-0.flac"), "duration": 60, "seed": 1, "generation": {}}
-        return {"tracks": [track], "ranked": False, "stages": {}, "caption": "", "description_en": "", "lyrics": "",
+        track = {"path": str(out_dir / "track.flac"), "duration": 60, "seed": 1, "generation": {}}
+        return {"track": track, "stages": {}, "caption": "", "description_en": "", "lyrics": "",
                 "gen_seconds": 1, "plan": {}}
 
 
@@ -300,9 +300,9 @@ class QueueTest(unittest.TestCase):
 
     def test_cost_is_known_until_the_song_is_ready(self):
         manager = self.server(start=False)
-        sung = manager.submit({"title": "А", "duration": 90, "batch": 4, "steps": None, "lyrics": "[verse]\nДождь"}).id
+        sung = manager.submit({"title": "А", "duration": 90, "steps": None, "lyrics": "[verse]\nДождь"}).id
         tags_only = manager.submit({"title": "Б", "duration": 60, "lyrics": "[inst]"}).id
-        self.assertEqual(self.job(manager, sung)["cost"], {"duration": 90, "batch": 4, "steps": None, "sung": True})
+        self.assertEqual(self.job(manager, sung)["cost"], {"duration": 90, "steps": None, "sung": True})
         self.assertFalse(self.job(manager, tags_only)["cost"]["sung"])
         manager.cancel(sung)
         self.assertIsNone(self.job(manager, sung)["cost"])

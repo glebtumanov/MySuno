@@ -73,7 +73,7 @@ class Job:
         """От чего зависит время генерации: по этому интерфейс считает, когда закончится очередь."""
         if self.kind != "generate" or self.status not in ("queued", "running"):
             return None
-        return {**{k: self.request.get(k) for k in ("duration", "batch", "steps")},
+        return {**{k: self.request.get(k) for k in ("duration", "steps")},
                 "sung": not caption.is_instrumental(self.request)}
 
     def unheard(self) -> list[str]:
@@ -357,27 +357,26 @@ class JobManager:
             result = self.engine.generate(req, settings, progress, tmp)
             progress(0.99, "Сохранение трека…")
             title = (req.get("title") or "").strip() or _auto_title(req)
-            for i, t in enumerate(result["tracks"], start=1):
-                # папку берём в последний момент: за время генерации её могли переименовать; занятое название → «… 1», «… 2»
-                track = self.library.add_file(Path(t["path"]), title=title, folder=req.get("folder") or "",
-                                              meta=_track_meta(req, result, t, i, len(result["tracks"])))
-                with self._lock:
-                    job.track_ids.append(track["id"])
-                    self._save()
+            # папку берём в последний момент: за время генерации её могли переименовать; занятое название → «… 1», «… 2»
+            track = self.library.add_file(Path(result["track"]["path"]), title=title, folder=req.get("folder") or "",
+                                          meta=_track_meta(req, result))
+            with self._lock:
+                job.track_ids.append(track["id"])
+                self._save()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _track_meta(req: dict[str, Any], result: dict[str, Any], t: dict[str, Any], index: int, count: int) -> dict[str, Any]:
+def _track_meta(req: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     """Запись, которая сохранится внутри файла: всё, что нужно, чтобы понять и повторить генерацию."""
+    track = result["track"]
     params = {
         "request": req, "description_en": result["description_en"], "plan": result["plan"], "stages": result["stages"],
         # фактические параметры этого трека (seed, шаги, BPM и тональность от LM…) и настройки движка на момент генерации
-        "score": t.get("score"), "generation": t["generation"],
-        "batch_index": index, "batch_size": count, "ranked": result["ranked"],
+        "generation": track["generation"],
     }
     params = json.loads(json.dumps(params, ensure_ascii=False, default=str))
-    return metadata.build(track_id=uuid.uuid4().hex[:16], duration=t["duration"], seed=t["seed"],
+    return metadata.build(track_id=uuid.uuid4().hex[:16], duration=track["duration"], seed=track["seed"],
                           gen_seconds=result["gen_seconds"], prompt=req.get("prompt", ""), caption=result["caption"],
                           lyrics=result["lyrics"], params=params, app_version=__version__)
 

@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import numpy as np  # noqa: E402
 import soundfile as sf  # noqa: E402
 
-from flash_voice_words_lab import NEUTRAL, embedded  # noqa: E402
+from flash_voice_words_lab import NEUTRAL, clap_model, embedded  # noqa: E402
 from mysuno import config, flash_wsl, presets, quality, sung  # noqa: E402
 
 OUT = config.DATA / "lab" / "scream_tags"
@@ -65,21 +65,20 @@ def generate(seeds: list[str], only: list[str]) -> None:
         client.close()
 
 
-def scream(pieces: list[np.ndarray], sr: int) -> list[float]:
+def scream(proc, model, pieces: list[np.ndarray], sr: int) -> list[float]:
     """Насколько каждый кусок ближе к «кричит», чем к «поёт». Длиннее 10 с CLAP обрезает в случайном месте, поэтому режем сами."""
     import torch
 
-    proc, model, dev = quality._get_clap("cuda")
     parts = [np.array_split(p, int(np.ceil(len(p) / (10 * sr)))) for p in pieces]
     inputs = proc(text=[NEUTRAL, SCREAM], audio=[x for p in parts for x in p], sampling_rate=sr, return_tensors="pt", padding=True)
     with torch.inference_mode():
-        out = model(**{k: v.to(dev) for k, v in inputs.items()})
+        out = model(**inputs.to("cuda"))
     near = out.audio_embeds @ out.text_embeds.T
     score = iter((near[:, 1] - near[:, 0]).tolist())
     return [float(np.mean([next(score) for _ in p])) for p in parts]
 
 
-def measure(path: Path) -> dict:
+def measure(path: Path, proc, model) -> dict:
     """Крик в куплетах и в припеве, а ещё в его последней строке и сразу после него; None — раздел не распознан."""
     audio, sr = sf.read(path, dtype="float32", always_2d=True)
     heard = quality.heard(audio, sr, language="en")
@@ -92,7 +91,7 @@ def measure(path: Path) -> dict:
     after = (span[2][1], span[3][0]) if span[2] and span[3] and span[3][0] - span[2][1] > 1 else None
     where = {"verse1": span[0], "verse2": span[3], "chorus": chorus, "line": span[2], "after": after}
     pieces = {k: audio[int(a * sr):int(b * sr)].mean(1) for k, v in where.items() if v and v[1] - v[0] >= 1 for a, b in [v]}
-    score = dict(zip(pieces, scream(list(pieces.values()), sr))) if pieces else {}
+    score = dict(zip(pieces, scream(proc, model, list(pieces.values()), sr))) if pieces else {}
     return {"where": where, "words": len(pairs) / len(flat), "scream": {k: score.get(k) for k in where}}
 
 
@@ -120,7 +119,8 @@ def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     if not args.measure:
         generate(args.seeds.split(","), args.only.split(","))
-    rows = {p.stem: measure(p) for p in sorted(OUT.glob("*__s*.flac"))}
+    clap_parts = clap_model()
+    rows = {p.stem: measure(p, *clap_parts) for p in sorted(OUT.glob("*__s*.flac"))}
     (OUT / "results.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1), "utf-8")
     print(f"{'крик, CLAP':12}" + "".join(f"{k:>9}" for k in ("verse1", "chorus", "line", "after", "verse2", "words")))
     for name in TESTS:

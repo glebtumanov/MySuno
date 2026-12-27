@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__, caption, config, files, flash, presets, song_file, streaming, translate
 from . import lyrics as lyrics_tools
-from .engine import MAX_BATCH, get_engine
+from .engine import get_engine
 from .hardware import hardware
 from .jobs import JobManager
 from .library import ALL, Watcher, get_library
@@ -74,10 +74,7 @@ class GenerateRequest(BaseModel):
     fade_end: bool = True           # плавно увести звук, если музыка в конце оборвалась
     steps: int | None = Field(None, ge=1, le=flash.MAX_STEPS)
     seed: int | None = None
-    batch: int = Field(1, ge=1, le=MAX_BATCH)
-    rank: bool = False              # выбрать лучший из `batch` вариантов по оценке качества
-    keep_all: bool = False          # при rank сохранить и остальные варианты
-    guard: bool = True              # перегенерировать одиночный трек при шуме/дроне
+    guard: bool = True              # перегенерировать трек при шуме/дроне
     bpm: int | None = Field(None, ge=30, le=300)
     keyscale: str = Field("", max_length=40)   # тональность («C major»); пусто — решает модель
     timesignature: str | None = Field(None, pattern="^(2|3|4|6)$")   # долей в такте; None — решает модель

@@ -1,4 +1,4 @@
-"""Движок: загрузка ACE Music V1 Flash, генерация песен, проверка и выбор лучшего варианта."""
+"""Движок: загрузка ACE Music V1 Flash, генерация и проверка песен."""
 from __future__ import annotations
 
 import os
@@ -20,13 +20,12 @@ from .hardware import hardware
 ProgressCb = Callable[[float, str], None]
 
 RATE = 48000               # Гц: частота, в которой модель отдаёт звук
-MAX_BATCH = 16             # вариантов на один трек
 MAX_NOISE_RETRIES = 2
 NOISE_RATIO_LIMIT = 0.25   # доля 10-с окон с флэтностью > 0.15, после которой результат считаем «кашей»
 NOISE_FLAT_LIMIT = 0.10    # или медианная флэтность по треку
 STATIC_LIMIT = 0.60        # доля почти неизменных соседних 10-с окон = «дрон» (у нормальных треков < 0.3)
 STATIC_GENRES = frozenset({"ambient", "lofi", "classical"})   # здесь статичность — норма
-SCORER_VRAM_GB = 4.5       # столько должно быть свободно, чтобы оценивать на видеокарте
+WHISPER_VRAM_GB = 4.5      # столько должно быть свободно, чтобы расшифровывать вокал на видеокарте
 
 
 class EngineError(RuntimeError):
@@ -190,11 +189,11 @@ class Engine:
     # ---- генерация ----
     def generate(self, req: dict[str, Any], settings: dict[str, Any], progress: ProgressCb,
                  out_dir: Path) -> dict[str, Any]:
-        """Выполняет задачу; возвращает {"tracks": [...], "caption", "lyrics", ...}."""
+        """Выполняет задачу; возвращает {"track": {...}, "caption", "lyrics", ...}."""
         try:
             return self._generate_or_retry(req, settings, progress, out_dir)
         finally:
-            quality.release()        # память видеокарты нужна модели, а не оценщикам
+            quality.release()        # память видеокарты нужна модели, а не Whisper
 
     def _generate_or_retry(self, req: dict[str, Any], settings: dict[str, Any], progress: ProgressCb,
                            out_dir: Path) -> dict[str, Any]:
@@ -221,7 +220,6 @@ class Engine:
 
     def _generate(self, req: dict[str, Any], settings: dict[str, Any], progress: ProgressCb,
                   out_dir: Path) -> dict[str, Any]:
-        """Варианты делаются по одному, у каждого свой seed: любой можно повторить отдельно."""
         with self._lock:
             started = time.time()
             stages: dict[str, float] = {}
@@ -235,42 +233,28 @@ class Engine:
             if len(caption) + len(lyrics) > flash.MAX_TEXT:
                 raise EngineError(f"Описание и текст песни вместе длиннее {flash.MAX_TEXT} символов — сократите их")
 
-            batch = max(1, min(MAX_BATCH, int(req.get("batch") or 1)))
-            ranked = bool(req.get("rank")) and batch > 1
             seed = req.get("seed")
             fixed_seed = seed is not None and int(seed) >= 0
-            retries = MAX_NOISE_RETRIES if req.get("guard", True) and batch == 1 and not fixed_seed else 0
-            options = {"caption": caption, "lyrics": lyrics, **flash.request_options(req, settings)}
-            out_format = req.get("format") or settings["audio_format"]
+            retries = MAX_NOISE_RETRIES if req.get("guard", True) and not fixed_seed else 0
+            song = {"caption": caption, "lyrics": lyrics, **flash.request_options(req, settings),
+                    "seed": int(seed) % 2**32 if fixed_seed else random.randrange(2**32)}
             out_dir.mkdir(parents=True, exist_ok=True)
-            tracks, retries_used = [], 0
+            work = out_dir / "session"
+
+            def report(value: float, desc: str) -> None:
+                progress(0.05 + 0.93 * value, desc)
+
             render_started = time.time()
-            for i in range(batch):
-                def report(value: float, desc: str, _i: int = i) -> None:
-                    progress(0.05 + 0.85 * (_i + value) / batch, f"{desc} ({_i + 1}/{batch})" if batch > 1 else desc)
-
-                work = out_dir / f"session-{i}"
-                song = {**options, "seed": (int(seed) + i) % 2**32 if fixed_seed else random.randrange(2**32)}
-                result, used = self._render(song, work, report, retries, bool(STATIC_GENRES & set(req.get("genres") or [])))
-                retries_used += used
-                audio, tail = self._finish(result, song, req, work / "longer", report, instrumental)
-                path = out_dir / f"track-{i}.{out_format}"
-                flash.save(audio, path)
-                tracks.append(self._track(path, audio, result, tail, req, settings))
+            result, stages["noise_retries"] = self._render(song, work, report, retries,
+                                                           bool(STATIC_GENRES & set(req.get("genres") or [])))
+            audio, tail = self._finish(result, song, req, work / "longer", report, instrumental)
+            path = out_dir / f"track.{req.get('format') or settings['audio_format']}"
+            flash.save(audio, path)
             stages["generate_music"] = round(time.time() - render_started, 2)
-            stages["noise_retries"] = retries_used
-
-            if ranked:
-                rank_started = time.time()
-                self._rank(tracks, "" if instrumental else lyrics, caption, progress)
-                stages["rank"] = round(time.time() - rank_started, 2)
-                if not req.get("keep_all"):
-                    for track in tracks[1:]:
-                        Path(track["path"]).unlink(missing_ok=True)
-                    tracks = tracks[:1]
             stages["total"] = round(time.time() - started, 2)
-            return {"tracks": tracks, "ranked": ranked, "stages": stages, "caption": caption, "description_en": description_en,
-                    "lyrics": lyrics, "gen_seconds": round(time.time() - started, 1), "plan": dict(self.plan or {})}
+            return {"track": self._track(path, audio, result, tail, req, settings), "stages": stages, "caption": caption,
+                    "description_en": description_en, "lyrics": lyrics, "gen_seconds": round(time.time() - started, 1),
+                    "plan": dict(self.plan or {})}
 
     def _render(self, song: dict[str, Any], work: Path, progress: ProgressCb, retries: int,
                 allow_static: bool) -> tuple[dict[str, Any], int]:
@@ -317,7 +301,7 @@ class Engine:
         language = "ru" if re.search("[а-яё]", lyrics, re.IGNORECASE) else None
 
         def listen(sound: np.ndarray) -> sung.Sung | None:
-            return sung.follow(lyrics, quality.heard(sound, RATE, device=_scorer_device(), language=language))
+            return sung.follow(lyrics, quality.heard(sound, RATE, device=_whisper_device(), language=language))
 
         try:
             progress(0.97, "Проверяю, допет ли текст…")
@@ -350,7 +334,7 @@ class Engine:
 
     def _track(self, path: Path, audio: np.ndarray, result: dict[str, Any], tail: dict[str, Any], req: dict[str, Any],
                settings: dict[str, Any]) -> dict[str, Any]:
-        """Описание готового варианта: файл и всё, что с ним было при генерации."""
+        """Описание готовой песни: файл и всё, что с ним было при генерации."""
         plan, used = result["metadata"], result["options"]
         ace = {
             **{k: v for k, v in used.items() if k not in ("sampling", "max_duration", "steps")},
@@ -363,27 +347,6 @@ class Engine:
         }
         return {"path": str(path), "seed": used.get("seed"), "duration": round(len(audio) / RATE, 2),
                 "generation": _jsonable({"ace": ace, "lm_metadata": plan, "settings": settings})}
-
-    def _rank(self, tracks: list[dict[str, Any]], lyrics: str, caption: str, progress: ProgressCb) -> None:
-        """Оценивает варианты и сортирует: лучший первым.
-
-        Сводный балл: эстетика Audiobox (+ штрафы за шум/статику), соответствие описанию (CLAP),
-        для песни со словами — разборчивость текста (Whisper).
-        """
-        device = _scorer_device()
-        for i, track in enumerate(tracks):
-            self.check_cancel()
-            progress(0.9 + 0.08 * i / len(tracks), f"Оценка варианта {i + 1}/{len(tracks)}…")
-            aes = quality.score_file(track["path"], device=device)
-            clap = quality.clap_similarity(track["path"], caption, device=device)
-            lyr = quality.lyrics_match(quality.transcribe(track["path"], device=device), lyrics) if lyrics else None
-            track["score"] = {k: round(float(v), 3) for k, v in {
-                "total": quality.total_score(aes, lyr, clap), "clap": clap,
-                **{k: aes[k] for k in ("CE", "PQ", "CE_p10", "noise_ratio", "static")}, **(lyr or {})}.items()}
-        tracks.sort(key=lambda t: -t["score"]["total"])
-        for rank, track in enumerate(tracks, 1):
-            track["score"]["rank"] = rank
-        logger.info("Ранжирование: {}", [t["score"]["total"] for t in tracks])
 
 
 def _defect(audio: np.ndarray, allow_static: bool = False) -> str | None:
@@ -404,15 +367,15 @@ def _defect(audio: np.ndarray, allow_static: bool = False) -> str | None:
     return None
 
 
-def _scorer_device() -> str:
-    """Оценщики (Audiobox ~0.5 ГБ, CLAP ~0.7 ГБ, Whisper ~1.7 ГБ) — на GPU, если есть запас; иначе на CPU."""
+def _whisper_device() -> str:
+    """Whisper (~1.7 ГБ) — на GPU, если есть запас; иначе на CPU."""
     import torch
 
     try:
         free = torch.cuda.mem_get_info()[0] if torch.cuda.is_available() else 0
     except RuntimeError:
         free = 0
-    return "cuda" if free > SCORER_VRAM_GB * 2**30 else "cpu"
+    return "cuda" if free > WHISPER_VRAM_GB * 2**30 else "cpu"
 
 
 _SKIP = object()

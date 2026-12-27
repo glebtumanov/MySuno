@@ -1,6 +1,6 @@
 r"""Стресс-тест движка по HTTP (сервер запущен): .venv\Scripts\python.exe scripts\api_stress.py
 
-Проверяет предзагрузку, несколько вариантов, выбор лучшего, длинную песню, режимы длительности, инструментал, отмену
+Проверяет предзагрузку, длинную песню, режимы длительности, инструментал, отмену
 посреди генерации и то, что после отмены движок продолжает работать. Тестовые треки в конце удаляются в корзину.
 """
 import subprocess
@@ -24,10 +24,10 @@ def check(name: str, passed: bool, extra: str = "") -> None:
         failures.append(name)
 
 
-def song(label: str, expected: int = 1, **fields) -> None:
+def song(label: str, **fields) -> None:
     job, seconds = generate(f"stress {label}", **fields)
     created.extend(job["track_ids"])
-    check(label, job["status"] == "done" and len(job["track_ids"]) == expected,
+    check(label, job["status"] == "done" and len(job["track_ids"]) == 1,
           f"({job['status']}, {seconds:.1f} с, треков: {len(job['track_ids'])}) {job['error'] or ''}")
 
 
@@ -53,8 +53,7 @@ def main() -> None:
     try:
         print("== генерации ==")
         song("30 с", duration=30)
-        song("60 с, 4 варианта", duration=60, batch=4, expected=4)
-        song("60 с, лучший из 2", duration=60, batch=2, rank=True)
+        song("60 с", duration=60)
         song("длина по тексту", duration=60, duration_mode="auto")
         song("300 с, точно", duration=300, duration_mode="exact")
         song("инструментал", duration=30, vocal="none", lyrics="")

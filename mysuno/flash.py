@@ -1,6 +1,6 @@
 """ACE Music V1 Flash: мост между движком MySuno и моделью, живущей в собственном окружении.
 
-Flash требует transformers 5, а переводчик и оценщики сервера — transformers 4, поэтому модели Flash работают в отдельных
+Flash требует transformers 5, а переводчик и Whisper сервера — transformers 4, поэтому модели Flash работают в отдельных
 процессах (Python из vendor/ACE-Music-V1-Flash/.venv). Здесь — только координатор апстрима (`acemusic.pipeline`):
 ему хватает numpy, и он импортируется прямо в процесс сервера.
 """

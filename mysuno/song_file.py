@@ -13,14 +13,13 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from . import files, flash, lyrics, presets
-from .engine import MAX_BATCH
 
 MAX_CHARS = 100_000
 TEXTS = {"title": 120, "prompt": 2000, "lyrics": 4096, "folder": 400}      # символов
 # Ползунки формы: (от, до, шаг). Промежуточных значений у них нет
 NUMBERS: dict[str, tuple[float, float, float]] = {
     "duration": (10, flash.MAX_SECONDS, 5), "bpm": (30, 300, 1), "steps": (1, flash.MAX_STEPS, 1),
-    "seed": (0, 2**32 - 1, 1), "batch": (1, MAX_BATCH, 1), "count": (1, 10, 1),
+    "seed": (0, 2**32 - 1, 1), "count": (1, 10, 1),
     "flash_penalty": (1, 2, 0.05), "flash_window": (0, 100, 5), "flash_temperature": (0.05, 2, 0.05),
     "flash_top_p": (0.05, 1, 0.01), "flash_top_k": (1, 500, 1),
 }

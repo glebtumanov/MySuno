@@ -28,7 +28,6 @@ def main() -> None:
         "vocal": "female" if args.vocal else "none",
         "lyrics": LYRICS if args.vocal else "",
         "duration": args.seconds,
-        "batch": 1,
         "format": "flac",
     }
     engine = get_engine()
@@ -41,8 +40,8 @@ def main() -> None:
     print(f"\nГотово за {time.time() - started:.1f} с (генерация {out['gen_seconds']} с)")
     print("План:", out["plan"])
     print("Описание:", out["caption"])
-    for track in out["tracks"]:
-        print("Файл:", track["path"], f"{track['duration']} с, seed={track['seed']}")
+    track = out["track"]
+    print("Файл:", track["path"], f"{track['duration']} с, seed={track['seed']}")
     print("Этапы, с:", out["stages"])
 
 

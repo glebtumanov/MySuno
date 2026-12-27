@@ -100,21 +100,7 @@
             <span class="fold-chev"></span><b>Характер голоса</b><span class="fold-sum" id="voiceSum"></span>
           </button>
           <div class="fold-body"><div id="voiceGroups"></div>
-            <p class="hint">Это пожелания. Тип голоса и регистр модель соблюдает слабо: голос больше зависит от seed, поэтому делайте несколько вариантов и выбирайте на слух.</p></div>
-        </div>
-
-        <div class="field fold" data-fold="quality">
-          <button type="button" class="fold-head" aria-expanded="true">
-            <span class="fold-chev"></span><b>Качество</b><span class="fold-sum" id="qualitySum"></span>
-          </button>
-          <div class="fold-body">
-            <div class="segmented" id="qualitySeg">
-              <button type="button" data-q="fast" title="Один вариант без выбора лучшего. Если выйдет шум или статичный гул — движок сам перегенерирует">Быстро</button>
-              <button type="button" data-q="good" title="4 варианта, лучший выбирается автоматически">Хорошо <em>×4</em></button>
-              <button type="button" data-q="max" title="8 вариантов, лучший выбирается автоматически. Дольше всего">Максимум <em>×8</em></button>
-            </div>
-            <p class="hint" id="qualityHint"></p>
-          </div>
+            <p class="hint">Это пожелания. Тип голоса и регистр модель соблюдает слабо: голос больше зависит от seed, поэтому сделайте несколько композиций и выберите на слух.</p></div>
         </div>
 
         <div class="field fold" data-fold="duration">
@@ -139,11 +125,6 @@
         <details class="field adv">
           <summary>Расширенные параметры</summary>
           <div class="adv-grid">
-            <div class="adv-item" title="Сколько вариантов сгенерировать, чтобы выбрать лучший: оценивается качество звука, соответствие описанию и разборчивость текста. Сохраняется только лучший. Варианты считаются по одному, поэтому время растёт вместе с их числом">
-              <div class="adv-head">Вариантов: <b data-val="f-batch"></b></div>
-              <input type="range" id="f-batch" min="1" max="16" step="1" value="1" list="batch-ticks">
-              <datalist id="batch-ticks"><option value="1"></option><option value="4"></option><option value="8"></option><option value="12"></option><option value="16"></option></datalist>
-            </div>
             <div class="adv-item" title="Сколько шагов модель тратит на звук. Больше — дольше, а на слух почти не меняется">
               <div class="adv-head">Шаги: <b data-val="f-steps"></b>
                 <label class="auto" title="Значение авторов модели"><input type="checkbox" id="f-steps-auto" checked> авто (16)</label></div>
@@ -161,7 +142,7 @@
             <label title="Сколько долей в такте">Размер такта
               <select id="f-meter"><option value="">Авто</option><option value="4">4/4</option><option value="3">3/4 — вальс</option><option value="6">6/8</option><option value="2">2/4 — марш, полька</option></select>
             </label>
-            <div class="adv-item" title="Число, от которого зависит случайность генерации. Тот же seed + те же параметры при одном варианте дают тот же трек">
+            <div class="adv-item" title="Число, от которого зависит случайность генерации. Тот же seed + те же параметры дают тот же трек">
               <div class="adv-head">Seed
                 <label class="auto" title="Каждый раз новый случайный seed"><input type="checkbox" id="f-seed-auto" checked> случайный</label></div>
               <div class="seed-row">

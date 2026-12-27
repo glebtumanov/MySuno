@@ -12,7 +12,7 @@ VERSE_CHORUS = ("[Verse 1]\nДождь стучит по крыше,\nТихо �
                 "[Chorus]\nОсень, осень, осень,\nТы со мной одна.\nПусть идут дожди,\nНе нужна весна.")
 LYRICS = (VERSE_CHORUS + "\n\n[Verse 2]\nВетер гонит листья\nПо пустой стране,\nТы приснишься снова\nМне в ночной тишине.\n\n"
           "[Chorus]\nОсень, осень, осень,\nТы со мной одна.\nПусть идут дожди,\nНе нужна весна.")
-SONG = {"prompt": "лирическая поп-баллада про осень", "genres": ["pop", "ballad"], "vocal": "female", "lyrics": LYRICS, "batch": 1}
+SONG = {"prompt": "лирическая поп-баллада про осень", "genres": ["pop", "ballad"], "vocal": "female", "lyrics": LYRICS}
 FINISHED = ("done", "error", "cancelled")
 
 

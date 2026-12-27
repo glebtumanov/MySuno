@@ -1,6 +1,6 @@
 # MySuno bootstrap (idempotent, no admin rights needed).
 # Usage:  powershell -ExecutionPolicy Bypass -File setup.ps1 [-SkipModels] [-FlashWsl]
-#   Installs Python, the libraries, ACE Music V1 Flash and its weights: ~16 GB of downloads.
+#   Installs Python, the libraries, ACE Music V1 Flash and its weights: ~15 GB of downloads.
 #   The weights are under the ACE Music v1 Flash Community License: read vendor\ACE-Music-V1-Flash\models\LICENSE.
 #   -SkipModels  install everything except the weights.
 #   -FlashWsl    also run Flash in WSL2 (vLLM + Triton, about twice as fast; ~7 GB of downloads). Needs
@@ -79,8 +79,8 @@ if (-not $SkipModels) {
     & "$FlashDir\.venv\Scripts\python.exe" -c $code $FlashModel "$FlashDir\models"
     if ($LASTEXITCODE -ne 0) { throw "Flash model download failed (is Hugging Face reachable? try a VPN)" }
 
-    # 6. Translator and quality scorers: MySuno works without them, so a failure here is not fatal
-    Write-Host "[6/6] Downloading helper models (~3 GB, resumable) ..."
+    # 6. Translator and Whisper: MySuno works without them, so a failure here is not fatal
+    Write-Host "[6/6] Downloading helper models (~2 GB, resumable) ..."
     Push-Location $Root
     try {
         $env:PYTHONIOENCODING = "utf-8"

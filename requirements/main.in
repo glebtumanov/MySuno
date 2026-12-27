@@ -12,11 +12,10 @@ psutil
 loguru>=0.7.3
 mutagen>=1.47   # метаданные внутри аудиофайлов (лицензия GPL-2.0-or-later)
 pyyaml>=6.0   # нужен координатору Flash (acemusic), он работает в процессе сервера
-# Переводчик, счётчик токенов, скачивание весов, оценка качества
+# Переводчик, счётчик токенов, скачивание весов, расшифровка вокала
 transformers>=4.51.0,<4.58.0
 tokenizers
 sentencepiece
 sacremoses
 huggingface_hub
 hf_xet
-audiobox_aesthetics

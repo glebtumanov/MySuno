@@ -90,7 +90,7 @@ class FinishWordsTest(unittest.TestCase):
         generate = mock.Mock(return_value={"audio": noise(again)} if again else None)
         me = SimpleNamespace(flash=SimpleNamespace(generate=generate), _cancel=None, check_cancel=lambda: None)
         with mock.patch.object(quality, "whisper_ready", return_value=True), \
-                mock.patch.object(engine, "_scorer_device", return_value="cpu"), \
+                mock.patch.object(engine, "_whisper_device", return_value="cpu"), \
                 mock.patch.object(quality, "heard", side_effect=heard) as listened:
             _, out, info = engine.Engine._finish_words(me, {"audio": audio}, {"lyrics": LYRICS, "max_duration": 600}, Path("."),
                                                     lambda *_: None, trim=True)

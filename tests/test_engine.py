@@ -11,7 +11,7 @@ from mysuno import engine, quality
 
 class RetryTest(unittest.TestCase):
     def run_engine(self, *results):
-        """Результаты _generate по порядку вызовов: (итог или исключение, сколько раз освобождали оценщики к концу)."""
+        """Результаты _generate по порядку вызовов: (итог или исключение, сколько раз освобождали Whisper к концу)."""
         me = engine.Engine()
         with (tempfile.TemporaryDirectory() as folder, mock.patch.object(me, "unload"), mock.patch.object(quality, "release") as release,
               mock.patch.object(me, "_generate", side_effect=results) as generate):
@@ -21,10 +21,10 @@ class RetryTest(unittest.TestCase):
                 out = exc
             return out, release.call_count, generate.call_count, me
 
-    def test_scorers_are_released_after_success_and_after_retry(self):
-        self.assertEqual(self.run_engine({"tracks": []})[:3], ({"tracks": []}, 1, 1))
-        out, released, calls, me = self.run_engine(RuntimeError("CUDA out of memory"), {"tracks": [1]})
-        self.assertEqual((out, released, calls), ({"tracks": [1]}, 2, 2))   # до повтора и после него
+    def test_whisper_is_released_after_success_and_after_retry(self):
+        self.assertEqual(self.run_engine({"track": 1})[:3], ({"track": 1}, 1, 1))
+        out, released, calls, me = self.run_engine(RuntimeError("CUDA out of memory"), {"track": 1})
+        self.assertEqual((out, released, calls), ({"track": 1}, 2, 2))   # до повтора и после него
         self.assertTrue(me._safe_mode)
 
     def test_other_errors_are_not_retried(self):

@@ -24,12 +24,12 @@ class TrackMetaTest(unittest.TestCase):
         req = {"prompt": "дождь", "genres": ["rock"], "bpm": None, "folder": "Рок"}
         track = {"duration": 61.5, "seed": 7, "generation": {"ace": {"inference_steps": 16, "bpm": 98, "keyscale": "A minor"}}}
         result = {"caption": "rock, rain", "description_en": "rain", "lyrics": "[Instrumental]", "gen_seconds": 20.0,
-                  "plan": {"dit": "ace-music-v1-flash"}, "stages": {"total": 20.0}, "ranked": True}
-        meta = jobs._track_meta(req, result, track, 1, 4)
+                  "plan": {"dit": "ace-music-v1-flash"}, "stages": {"total": 20.0}, "track": track}
+        meta = jobs._track_meta(req, result)
         self.assertTrue(metadata.valid_id(meta["id"]))
         self.assertEqual((meta["model"], meta["genres"], meta["bpm"], meta["keyscale"], meta["seed"], meta["summary"]),
                          ("ace-music-v1-flash", ["Rock"], 98, "A minor", 7, "шагов 16"))
-        self.assertEqual((meta["params"]["request"], meta["params"]["batch_size"], meta["params"]["ranked"]), (req, 4, True))
+        self.assertEqual((meta["params"]["request"], meta["params"]["generation"]), (req, track["generation"]))
 
 
 if __name__ == "__main__":
