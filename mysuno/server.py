@@ -292,6 +292,26 @@ def retry_job(job_id: str):
     return {"ok": True}
 
 
+class MoveBody(BaseModel):
+    before: str | None = None   # задача, перед которой встать; None — в конец
+
+
+@app.post("/api/jobs/{job_id}/move")
+def move_job(job_id: str, body: MoveBody):
+    """Меняет место в очереди: и порядок генерации, и порядок прослушивания."""
+    if not jobs.move(job_id, body.before):
+        raise HTTPException(409, "Очередь изменилась: этой задачи в ней уже нет")
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/run-now")
+def run_job_now(job_id: str):
+    """Ждущая задача начнётся сразу после текущей, даже если очередь остановлена."""
+    if not jobs.run_now(job_id):
+        raise HTTPException(409, "Эта задача уже не ждёт в очереди")
+    return {"ok": True}
+
+
 @app.post("/api/tracks/{track_id}/heard")
 def track_heard(track_id: str):
     """Снимает в очереди отметку «не послушано»."""

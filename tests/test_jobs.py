@@ -93,7 +93,7 @@ class QueueTest(unittest.TestCase):
         first.mark_heard("нет такого")
         first.close()
         second = self.server()
-        self.assertEqual([j["title"] for j in second.list()], ["Б", "А"])
+        self.assertEqual([j["title"] for j in second.list()], ["А", "Б"])
         self.assertEqual(self.job(second, a["id"])["unheard"], [])
         self.assertEqual(self.job(second, b["id"])["unheard"], b["track_ids"])
 
@@ -129,7 +129,7 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.job(self.server(start=False), job_id)["status"], "interrupted")
         self.assertFalse(leftovers.exists())
 
-    def test_retried_job_goes_before_later_ones(self):
+    def test_retried_job_above_waits_for_the_next_round(self):
         manager = self.server()
         a = manager.submit({"title": "А"}).id
         self.wait(manager, a, "running")
@@ -140,7 +140,8 @@ class QueueTest(unittest.TestCase):
         manager.retry(a)
         manager.engine.finish.set()
         self.wait(manager, c, "done")
-        self.assertEqual(manager.engine.seen, ["А", "Б", "А", "В"])
+        self.wait(manager, a, "done")
+        self.assertEqual(manager.engine.seen, ["А", "Б", "В", "А"])
 
     def test_error_is_saved_and_can_be_retried(self):
         manager = self.server()
@@ -187,7 +188,7 @@ class QueueTest(unittest.TestCase):
         for job_id in failed:
             manager.cancel(job_id)
         last = manager.submit({"title": "ещё"}).id
-        self.assertEqual([j["id"] for j in manager.list()], [last, *reversed(failed[3:])])
+        self.assertEqual([j["id"] for j in manager.list()], [*failed[3:], last])
 
     def test_clearing_heard_tracks(self):
         manager = self.server()
@@ -196,9 +197,9 @@ class QueueTest(unittest.TestCase):
         for job in (a, b):
             manager.mark_heard(job["track_ids"][0])
         manager.forget_tracks([a["track_ids"][0], b["track_ids"][0], "нет такого"])
-        self.assertEqual([j["title"] for j in manager.list()], ["Г", "В"])
+        self.assertEqual([j["title"] for j in manager.list()], ["В", "Г"])
         manager.close()
-        self.assertEqual([j["title"] for j in self.server(start=False).list()], ["Г", "В"])
+        self.assertEqual([j["title"] for j in self.server(start=False).list()], ["В", "Г"])
         self.assertEqual(len(self.library.tracks), 3)      # сами песни остались в архиве
 
     def test_folder_rename_reaches_interrupted_job(self):
@@ -259,6 +260,97 @@ class QueueTest(unittest.TestCase):
         manager.resume()
         self.wait(manager, b, "done")
         self.assertEqual(manager.engine.seen, ["А", "А", "Б"])
+
+    def queue(self, titles, start=True):
+        """Очередь, в которой первая песня уже генерируется: (manager, {название: id})."""
+        manager = self.server(start)
+        ids = {t: manager.submit({"title": t}).id for t in titles}
+        if start:
+            self.wait(manager, ids[titles[0]], "running")
+        return manager, ids
+
+    @staticmethod
+    def titles(manager):
+        return "".join(j["title"] for j in manager.list())
+
+    def finish_all(self, manager, ids):
+        manager.engine.finish.set()
+        for job_id in ids.values():
+            self.wait(manager, job_id, "done")
+        return "".join(manager.engine.seen)
+
+    def test_order_is_from_the_current_song_down_then_from_the_top(self):
+        manager, ids = self.queue("АБВГ")
+        self.assertTrue(manager.move(ids["Г"], ids["А"]))          # выше текущей — дойдёт, когда очередь вернётся наверх
+        self.assertTrue(manager.move(ids["Б"], None))
+        self.assertEqual(self.titles(manager), "ГАВБ")
+        self.assertEqual(self.finish_all(manager, ids), "АВБГ")
+
+    def test_moving_the_running_song_moves_the_place_in_the_queue(self):
+        manager, ids = self.queue("АБВ")
+        manager.move(ids["А"], ids["В"])
+        self.assertEqual(self.titles(manager), "БАВ")
+        self.assertEqual(self.finish_all(manager, ids), "АВБ")
+
+    def test_move_of_missing_jobs(self):
+        manager, ids = self.queue("АБ", start=False)
+        self.assertFalse(manager.move("нет", None))
+        self.assertFalse(manager.move(ids["А"], "нет"))
+        self.assertTrue(manager.move(ids["А"], ids["А"]))
+        self.assertEqual(self.titles(manager), "АБ")
+
+    def test_order_and_place_survive_restart(self):
+        first, ids = self.queue("АБВГ")
+        first.move(ids["Г"], ids["А"])
+        first.close()
+        self.assertEqual(self.titles(second := self.server()), "ГАБВ")
+        second.engine.finish.set()
+        for title in "БВГ":
+            self.wait(second, ids[title], "done")
+        self.assertEqual("".join(second.engine.seen), "БВГ")
+
+    def test_removing_the_last_started_song_keeps_the_place(self):
+        manager, ids = self.queue("АБВ")
+        manager.pause(finish_current=True)
+        manager.move(ids["В"], ids["А"])
+        manager.cancel(ids["А"])
+        self.wait(manager, ids["А"], "cancelled")
+        self.assertEqual(manager.cancel(ids.pop("А")), "removed")
+        manager.resume()
+        self.assertEqual(self.finish_all(manager, ids), "АБВ")
+
+    def test_run_now_waits_for_the_current_song(self):
+        manager, ids = self.queue("АБВГ")
+        self.assertTrue(manager.run_now(ids["В"]))
+        self.assertTrue(manager.run_now(ids["Г"]))                 # нажатая последней — первая
+        self.assertEqual((self.titles(manager), manager.engine.seen), ("АГВБ", ["А"]))
+        self.assertFalse(manager.run_now(ids["А"]))
+        self.assertFalse(manager.run_now("нет"))
+        self.assertEqual(self.finish_all(manager, ids), "АГВБ")
+
+    def test_run_now_in_a_stopped_queue_runs_only_that_song(self):
+        manager, ids = self.queue("АБВ")
+        manager.pause(finish_current=False)
+        self.wait(manager, ids["А"], "queued")
+        manager.engine.finish.set()
+        manager.run_now(ids["В"])
+        self.wait(manager, ids["В"], "done")
+        time.sleep(0.05)
+        self.assertEqual((self.titles(manager), manager.engine.seen, manager.paused), ("ВАБ", ["А", "В"], True))
+        manager.resume()
+        self.assertEqual(self.finish_all(manager, ids), "АВАБ")
+
+    def test_stop_and_manual_move_cancel_run_now(self):
+        manager, ids = self.queue("АБВ")
+        manager.run_now(ids["В"])
+        manager.move(ids["В"], None)
+        self.assertFalse(self.job(manager, ids["В"])["urgent"])
+        manager.run_now(ids["В"])
+        manager.pause(finish_current=True)
+        manager.engine.finish.set()
+        self.wait(manager, ids["А"], "done")
+        time.sleep(0.05)
+        self.assertEqual(manager.engine.seen, ["А"])
 
     def test_cancel_wins_over_queue_stop(self):
         for stop_first in (True, False):

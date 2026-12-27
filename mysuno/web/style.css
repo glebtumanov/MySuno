@@ -186,12 +186,19 @@ details:not([open]) > summary::before { transform: none; }
 .form-msg.ok { color: var(--good); }
 
 /* ---------- очередь ---------- */
-/* строка: ▶ или состояние | название и время | действия; под ними — полоса играющего трека */
+/* строка: ручка перетаскивания | ▶ или состояние | название и время | действия; под ними — полоса играющего трека */
 .q-row {
-  display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 0 10px; align-items: center;
-  margin: 0 -8px 2px; padding: 6px 6px 6px 8px; border-radius: 9px; border: 1px solid transparent;
+  display: grid; grid-template-columns: 16px 30px minmax(0, 1fr) auto; gap: 0 8px; align-items: center;
+  margin: 0 -8px 2px; padding: 6px 6px 6px 4px; border-radius: 9px; border: 1px solid transparent;
 }
 .q-row:hover { background: var(--panel-2); }
+.q-grip { display: grid; place-items: center; align-self: stretch; color: var(--muted); opacity: .45; cursor: grab; touch-action: none; }
+.q-grip .ico { stroke-width: 3; pointer-events: none; }
+.q-row:hover .q-grip { opacity: 1; }
+.q-row.dragging { position: relative; z-index: 2; background: var(--panel-2); border-color: var(--accent-2); box-shadow: 0 8px 22px rgba(0,0,0,.5); }
+.q-dragging .q-row:not(.dragging) { transition: transform .12s; }
+.q-dragging, .q-dragging * { cursor: grabbing !important; user-select: none; }
+.q-row.urgent .q-meta { color: var(--accent-2); }
 .q-main { display: flex; flex-direction: column; min-width: 0; }
 .q-track .q-main { cursor: pointer; }
 .q-title, .q-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

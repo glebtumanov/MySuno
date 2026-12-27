@@ -3,6 +3,9 @@
 Очередь хранится в data/queue.json и переживает перезапуск: ожидающие задачи продолжаются сами, а та, что выполнялась,
 становится прерванной — её параметры целы, и её можно начать заново (retry).
 
+Порядок задаёт список, как его видит пользователь: сверху вниз от последней начатой задачи, а когда ниже ждать нечего —
+снова сверху. Новые задачи добавляются вниз, переставить любую можно вручную (move), начать вне очереди — run_now.
+
 Очередь можно остановить (pause) и возобновить (resume). Остановленная не берёт новых песен, в том числе после перезапуска;
 добавлять их в неё можно.
 """
@@ -49,6 +52,7 @@ class Job:
     heard: set[str] = field(default_factory=set)   # послушанные из track_ids
     stopping: bool = False          # пользователь нажал «Остановить»
     requeue: bool = False           # прервана остановкой всей очереди: вернётся на своё место и потом начнётся заново
+    urgent: bool = False            # «Запустить немедленно»: пойдёт сразу после текущей, даже если очередь остановлена
 
     def to_dict(self) -> dict[str, Any]:
         now = time.time()
@@ -66,6 +70,7 @@ class Job:
             "created_at": self.created_at,
             "title": _job_title(self),
             "stopping": self.stopping or self.requeue,
+            "urgent": self.urgent and self.status == "queued",
             "cost": self._cost(),
         }
 
@@ -86,7 +91,7 @@ class Job:
         """Обратно в очередь, как только что созданная. Треки прошлой попытки, если были, остаются в архиве."""
         self.set_status("queued")
         self.progress, self.started_at, self.finished_at, self.error = 0.0, None, None, None
-        self.stopping = self.requeue = False
+        self.stopping = self.requeue = self.urgent = False
         self.track_ids, self.heard = [], set()
 
     def dump(self) -> dict[str, Any]:
@@ -112,7 +117,7 @@ class Job:
 
 
 _SAVED = ("id", "request", "status", "created_at", "started_at", "finished_at", "error", "track_ids", "stopping",
-          "requeue")
+          "requeue", "urgent")
 
 
 def _job_title(job: Job) -> str:
@@ -130,7 +135,8 @@ class JobManager:
         self.library = library
         self.get_settings = get_settings
         self._store = store
-        self._jobs: dict[str, Job] = {}                  # в порядке создания, в нём же и выполняются
+        self._jobs: dict[str, Job] = {}                  # в порядке списка, сверху вниз
+        self._cursor: str | None = None                  # последняя начатая песня: следующую ищем от неё вниз (None — сверху)
         self._lock = threading.Condition()               # уведомляет поток о новой работе
         self._closing = False
         self._paused = False                             # очередь остановлена: новые песни не начинаются
@@ -156,7 +162,8 @@ class JobManager:
     # ---- хранение ----
     def _save(self) -> None:
         """Вызывать под блокировкой после каждого изменения, которое должно пережить перезапуск."""
-        data = {"paused": self._paused, "jobs": [j.dump() for j in self._jobs.values() if j.kind == "generate"]}
+        data = {"paused": self._paused, "cursor": self._cursor,
+                "jobs": [j.dump() for j in self._jobs.values() if j.kind == "generate"]}
         try:
             files.write_text(self._store, json.dumps(data))
         except OSError as exc:   # диск полон или файл занят: очередь работает дальше, запишется со следующим изменением
@@ -180,8 +187,12 @@ class JobManager:
             except (ValueError, KeyError, TypeError, AttributeError) as exc:
                 logger.warning("Задача из сохранённой очереди пропущена: {}", exc)
                 continue
-            if job.track_ids or job.status != "done":
-                self._jobs[job.id] = job
+            self._jobs[job.id] = job
+        cursor = data.get("cursor")
+        self._cursor = cursor if isinstance(cursor, str) and cursor in self._jobs else None
+        for job in list(self._jobs.values()):
+            if job.status == "done" and not job.track_ids:
+                self._remove(job.id)
         self._save()
 
     # ---- API ----
@@ -197,7 +208,7 @@ class JobManager:
     def list(self) -> list[dict[str, Any]]:
         with self._lock:
             # успешные задачи загрузки модели — служебные, в очереди их не показываем
-            return [j.to_dict() for j in reversed(self._jobs.values()) if not (j.kind == "load" and j.status == "done")]
+            return [j.to_dict() for j in self._jobs.values() if not (j.kind == "load" and j.status == "done")]
 
     def pending(self) -> bool:
         """Есть ли задачи, которые пойдут в работу без участия пользователя."""
@@ -212,7 +223,9 @@ class JobManager:
         """Останавливает очередь: после текущей песни (finish_current) или сразу — тогда она вернётся в очередь и начнётся заново."""
         with self._lock:
             self._paused = True
-            job = next((j for j in self._jobs.values() if j.status == "running" and j.kind == "generate"), None)
+            for waiting in self._jobs.values():
+                waiting.urgent = False     # «остановить» относится и к тем, что запущены вне очереди
+            job = self._running()
             if job and not finish_current and not job.stopping:
                 job.requeue, job.stage = True, "Останавливаю…"
                 self.engine.request_cancel()
@@ -244,7 +257,7 @@ class JobManager:
                 self.engine.request_cancel()
                 action = "stopping"
             else:
-                del self._jobs[job_id]
+                self._remove(job_id)
                 action = "removed"
             self._save()
             return action
@@ -256,6 +269,38 @@ class JobManager:
             if not job or job.kind != "generate" or job.status not in RETRYABLE:
                 return False
             job.reset()
+            self._save()
+            self._lock.notify_all()
+            return True
+
+    def move(self, job_id: str, before: str | None) -> bool:
+        """Ставит задачу перед другой (None — в конец списка); False — одной из них уже нет."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job or (before is not None and before not in self._jobs):
+                return False
+            if before != job_id:
+                job.urgent = False         # место, выбранное вручную, важнее прежнего «запустить немедленно»
+                self._place(job, before)
+                self._save()
+            return True
+
+    def run_now(self, job_id: str) -> bool:
+        """Начинает ждущую задачу сразу после текущей. В списке она встаёт на это же место, и дальше очередь идёт как шла.
+
+        Остановленная очередь выполнит только её. False — такой задачи нет или она не ждёт.
+        """
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job or job.kind != "generate" or job.status != "queued":
+                return False
+            running, order = self._running(), [i for i in self._jobs if i != job_id]
+            if running and not running.requeue:
+                after = order.index(running.id) + 1
+                self._place(job, order[after] if after < len(order) else None)
+            elif following := running or next((j for j in self._ahead() if j.status == "queued" and j is not job), None):
+                self._place(job, following.id)
+            job.urgent = True
             self._save()
             self._lock.notify_all()
             return True
@@ -281,7 +326,7 @@ class JobManager:
                 job.track_ids = [i for i in job.track_ids if i not in gone]
                 job.heard -= gone
                 if not job.track_ids and job.status == "done":
-                    del self._jobs[job.id]
+                    self._remove(job.id)
             if changed:
                 self._save()
 
@@ -296,14 +341,37 @@ class JobManager:
 
     def _trim(self) -> None:
         """Сами из списка уходят только старые задачи без песен. Песни, и послушанные тоже, убирает лишь пользователь."""
-        spare = [j.id for j in self._jobs.values() if j.status in ("done", "error", "cancelled") and not j.track_ids]
-        for job_id in spare[:-HISTORY_LIMIT]:
-            del self._jobs[job_id]
+        spare = [j for j in self._jobs.values() if j.status in ("done", "error", "cancelled") and not j.track_ids]
+        for job in sorted(spare, key=lambda j: j.finished_at or 0)[:-HISTORY_LIMIT]:
+            self._remove(job.id)
+
+    # ---- порядок (вызывать под блокировкой) ----
+    def _running(self) -> Job | None:
+        return next((j for j in self._jobs.values() if j.status == "running" and j.kind == "generate"), None)
+
+    def _ahead(self) -> list[Job]:
+        """Все задачи по порядку выполнения: от последней начатой (её могли вернуть в очередь) вниз, затем сверху до неё."""
+        ids = list(self._jobs)
+        start = ids.index(self._cursor) if self._cursor else 0
+        return [self._jobs[i] for i in ids[start:] + ids[:start]]
+
+    def _place(self, job: Job, before: str | None) -> None:
+        order = [j for j in self._jobs.values() if j is not job]
+        order.insert(next((i for i, j in enumerate(order) if j.id == before), len(order)), job)
+        self._jobs = {j.id: j for j in order}
+
+    def _remove(self, job_id: str) -> None:
+        if job_id == self._cursor:         # очередь продолжится с того же места — со следующей за убранной
+            ids = list(self._jobs)
+            self._cursor = next(iter(ids[ids.index(job_id) + 1:]), None)
+        del self._jobs[job_id]
 
     # ---- worker ----
     def _ready(self) -> Job | None:
         """Следующая задача. Остановленная очередь не держит загрузку модели: её просят отдельно, в настройках."""
-        return next((j for j in self._jobs.values() if j.status == "queued" and (not self._paused or j.kind == "load")), None)
+        waiting = [j for j in self._ahead() if j.status == "queued"]
+        return next((j for j in waiting if j.urgent), None) or next(
+            (j for j in waiting if not self._paused or j.kind == "load"), None)
 
     def _next(self) -> Job | None:
         """Ждёт и берёт следующую задачу; None — сервер выключается."""
@@ -312,6 +380,9 @@ class JobManager:
                 if job := self._ready():
                     self.engine.reset_cancel()
                     job.status, job.started_at, job.stage = "running", time.time(), "Запуск…"
+                    job.urgent = False
+                    if job.kind == "generate":
+                        self._cursor = job.id
                     self._save()
                     return job
                 self._lock.wait()

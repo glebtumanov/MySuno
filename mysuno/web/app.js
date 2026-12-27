@@ -25,6 +25,8 @@ const ICONS = {
   close: "M6.5 6.5l11 11M17.5 6.5l-11 11",
   edit: "M4 20l1-4.5L16.5 4 20 7.5 8.5 19 4 20Z",
   folder: "M3 19V5h6l2.2 3H21v11H3Z",
+  bolt: "M13 2.5 4.5 13.5H11l-1 8 8.5-11H12l1-8Z",
+  grip: "M9 5.5h.01M9 12h.01M9 18.5h.01M15 5.5h.01M15 12h.01M15 18.5h.01",
   download: "M12 4v11M7 10.5l5 5 5-5M5 20h14",
 };
 const icon = (name) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
@@ -567,6 +569,7 @@ async function onGenerate(e) {
     for (let i = 0; i < count; i++) {
       const seed = body.seed == null ? null : (body.seed + i) % 2 ** 32;
       job = await api("/generate", { method: "POST", body: { ...body, seed } });
+      revealJob = job.id;
       if (count > 1) msg.textContent = `Добавлено ${i + 1} из ${count}…`;
     }
     msg.className = "form-msg ok";
@@ -772,8 +775,10 @@ $("#f-loadedClose").addEventListener("click", () => { $("#f-loaded").hidden = tr
 /* Одна строка — одна задача или готовый трек. Перерисовываются только изменившиеся части строки: так не теряются нажатия,
    фокус и подсказки, пока идёт опрос. Что играет и сколько прозвучало, поверх неё показывают markPlaying и showProgress. */
 const jobRows = new Map();   // ключ строки → её разметка
+let revealJob = null;        // задача, к которой прокрутить список: новые встают в самый низ
 
 function renderJobs() {
+  if (queueDrag) return;     // строки под рукой не меняем — перерисуются, когда её отпустят
   const rows = S.jobs.flatMap((j) => (j.status === "done" ? [] : [[j.id, jobRow(j)]])
     .concat(j.track_ids.map((id) => S.trackCache[id]).filter(Boolean).map((t) => [t.id, queueTrackRow(t, j)])));
   const box = $("#jobList"), keys = [...jobRows.keys()];
@@ -784,7 +789,14 @@ function renderJobs() {
   }
   jobRows.clear();
   rows.forEach(([key, html]) => jobRows.set(key, html));
+  const at = S.queueSrc === "jobs" ? queueTracks().findIndex((t) => t.id === S.playingId) : -1;
+  if (at >= 0) S.queueIdx = at;   // если трек уберут из очереди, прослушивание продолжится с этого места
   markPlaying();
+  const card = $(".queue-card"), fresh = revealJob && $(`[data-job="${revealJob}"]`, box);
+  if (fresh) {
+    revealJob = null;
+    if (card.scrollHeight > card.clientHeight) fresh.scrollIntoView({ block: "nearest" });
+  }
 }
 
 function patchRow(row, html) {
@@ -795,24 +807,29 @@ function patchRow(row, html) {
   [...next.children].forEach((el, i) => { if (row.children[i].outerHTML !== el.outerHTML) row.children[i].replaceWith(el); });
 }
 
+const GRIP = `<span class="q-grip" title="Перетащите, чтобы изменить место в очереди">${icon("grip")}</span>`;
+
 /* Задача без готового трека: идёт, ждёт или остановилась */
 function jobRow(j) {
   const pct = Math.round(j.progress * 100), running = j.status === "running", stopped = !running && j.status !== "queued";
   const mark = running ? `<span class="q-ring" style="--p:${pct}%">${pct}</span>`
     : stopped && j.kind === "generate" ? `<button class="q-retry" data-retry="${esc(j.id)}" title="Сгенерировать заново с теми же параметрами" aria-label="Сгенерировать заново">${icon("reuse")}</button>`
       : `<span class="q-ring wait"></span>`;
-  const state = running && j.elapsed ? `${j.stage} · ${fmtTime(j.elapsed)}` : j.status === "interrupted" ? "Прервано перезапуском" : j.stage;
+  const state = j.urgent ? "Начнётся вне очереди" : running && j.elapsed ? `${j.stage} · ${fmtTime(j.elapsed)}` : j.status === "interrupted" ? "Прервано перезапуском" : j.stage;
   const close = running ? "Остановить" : stopped ? "Убрать из очереди" : "Отменить";
-  return `<div class="q-row ${esc(j.status)}">
+  const now = `Запустить немедленно\n${S.paused ? "Очередь остановлена: сгенерируется только эта песня" : "Текущая песня сначала закончится, затем начнётся эта"}`;
+  return `<div class="q-row ${esc(j.status)}${j.urgent ? " urgent" : ""}" data-job="${esc(j.id)}">
+    ${j.kind === "generate" ? GRIP : "<span></span>"}
     ${mark}
     <div class="q-main"><span class="q-title" title="${esc(j.title)}">${esc(j.title)}</span><span class="q-meta" title="${esc(j.error || j.stage)}">${esc(j.error || state)}</span></div>
-    <div class="q-actions">${running && j.kind !== "generate" ? "" : `<button class="btn icon danger" data-dismiss="${esc(j.id)}" title="${close}" aria-label="${close}">${icon("close")}</button>`}</div>
+    <div class="q-actions">${j.status === "queued" && j.kind === "generate" && !j.urgent ? `<button class="btn icon" data-now="${esc(j.id)}" title="${now}" aria-label="Запустить немедленно">${icon("bolt")}</button>` : ""}${running && j.kind !== "generate" ? "" : `<button class="btn icon danger" data-dismiss="${esc(j.id)}" title="${close}" aria-label="${close}">${icon("close")}</button>`}</div>
   </div>`;
 }
 
 function queueTrackRow(t, j) {
   const fresh = S.unheard.has(t.id), took = j.elapsed ? fmtTime(j.elapsed) : "";
-  return `<div class="q-row q-track${fresh ? " unheard" : ""}" data-track="${esc(t.id)}">
+  return `<div class="q-row q-track${fresh ? " unheard" : ""}" data-track="${esc(t.id)}" data-job="${esc(j.id)}">
+    ${GRIP}
     <button class="playbtn" data-qact="play" title="Воспроизвести / пауза">▶</button>
     <div class="q-main" data-qact="play" title="${esc(t.title)}\nСоздан ${fmtDate(t.created_at)}${took ? `, генерация заняла ${took}` : ""}${fresh ? "\nЕщё не послушан" : ""}">
       <span class="q-title">${esc(t.title)}</span>
@@ -828,6 +845,78 @@ function queueTrackRow(t, j) {
   </div>`;
 }
 
+/* ---- порядок: строку тащат за ручку слева, соседние освобождают ей место ---- */
+let queueDrag = null;    // {row, grab, y, before}: before — строка, перед которой встать, null — в конец
+let queueOrder = 0;      // растёт с каждой перестановкой: ответ опроса, отправленного раньше, показал бы прежний порядок
+
+$("#jobList").addEventListener("pointerdown", (e) => {
+  const grip = e.target.closest(".q-grip");
+  if (!grip || e.button || queueDrag) return;
+  e.preventDefault();
+  const row = grip.closest(".q-row");
+  grip.setPointerCapture(e.pointerId);
+  queueDrag = { row, grab: e.clientY - row.getBoundingClientRect().top, y: e.clientY, before: row.nextElementSibling };
+  row.classList.add("dragging");
+  document.body.classList.add("q-dragging");
+  requestAnimationFrame(dragFrame);
+});
+$("#jobList").addEventListener("pointermove", (e) => { if (queueDrag) queueDrag.y = e.clientY; });
+$("#jobList").addEventListener("pointerup", (e) => { if (queueDrag) { queueDrag.y = e.clientY; dragQueueRow(); endDrag(true); } });
+$("#jobList").addEventListener("pointercancel", () => endDrag(false));
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") endDrag(false); });
+
+function dragFrame() {
+  if (!queueDrag) return;
+  scrollUnderDrag();
+  dragQueueRow();
+  requestAnimationFrame(dragFrame);
+}
+
+/* У края списка он прокручивается сам: на широком экране — карточка очереди, на узком — страница */
+function scrollUnderDrag() {
+  const card = $(".queue-card"), own = card.scrollHeight > card.clientHeight;
+  const r = own ? card.getBoundingClientRect() : { top: 60, bottom: innerHeight - 80 }, edge = 44;
+  const over = Math.min(0, queueDrag.y - r.top - edge) + Math.max(0, queueDrag.y - r.bottom + edge);
+  if (over) (own ? card : window).scrollBy(0, Math.max(-14, Math.min(14, over / 3)));
+}
+
+/* Строка едет за мышкой, остальные расступаются. Места считаем по offsetTop: он не зависит от сдвигов */
+function dragQueueRow() {
+  const { row, grab, y } = queueDrag, box = $("#jobList"), rows = [...box.children], home = rows.indexOf(row), height = row.offsetHeight;
+  const place = (r) => r.offsetTop - box.offsetTop, center = (r) => place(r) + r.offsetHeight / 2;
+  const top = Math.max(0, Math.min(box.offsetHeight - height, y - grab - box.getBoundingClientRect().top));
+  let to = rows.findIndex((r, i) => (i < home ? top < center(r) : i > home && top + height < center(r)));
+  if (to < 0) to = rows.length;
+  queueDrag.before = rows[to === home ? home + 1 : to] || null;
+  rows.forEach((r, i) => {
+    const shift = i === home ? top - place(row) : i >= to && i < home ? height + 2 : i > home && i < to ? -height - 2 : 0;
+    r.style.transform = shift ? `translateY(${shift}px)` : "";
+  });
+}
+
+function endDrag(drop) {
+  if (!queueDrag) return;
+  const { row, before } = queueDrag, moved = drop && before !== row.nextElementSibling;
+  queueDrag = null;
+  row.classList.remove("dragging");
+  document.body.classList.remove("q-dragging");
+  $$("#jobList > .q-row").forEach((r) => { r.style.transform = ""; });
+  if (moved) moveJob(row.dataset.job, before && before.dataset.job); else renderJobs();
+}
+
+async function moveJob(id, before) {
+  const job = S.jobs.find((j) => j.id === id);
+  if (!job || id === before) return renderJobs();
+  S.jobs = S.jobs.filter((j) => j !== job);
+  const at = S.jobs.findIndex((j) => j.id === before);
+  S.jobs.splice(at < 0 ? S.jobs.length : at, 0, job);
+  renderJobs();   // сразу, не дожидаясь сервера
+  queueOrder++;
+  try { await api(`/jobs/${id}/move`, { method: "POST", body: { before } }); } catch (err) { alert(err.message); }
+  queueOrder++;
+  pollNow();
+}
+
 /* ---- очистка списка: уходят прослушанные треки, кроме того, который играет или стоит на паузе ---- */
 const clearable = () => queueTracks().filter((t) => !S.unheard.has(t.id) && (t.id !== S.playingId || audio.ended));
 
@@ -839,7 +928,7 @@ $("#queueClear").addEventListener("click", async () => {
 /* ---- остановка очереди и время её завершения (под кнопкой «Сгенерировать») ---- */
 function renderQueueState() {
   const songs = S.jobs.filter((j) => j.cost), running = songs.find((j) => j.status === "running");
-  const waiting = songs.length - (running ? 1 : 0), stopping = Boolean(running?.stopping);
+  const urgent = songs.filter((j) => j.urgent), waiting = songs.length - (running ? 1 : 0) - (S.paused ? urgent.length : 0), stopping = Boolean(running?.stopping);
   const left = (list) => list.reduce((sum, j) => sum + secondsLeft(j), 0);
 
   const size = $("#queueSize");
@@ -860,6 +949,7 @@ function renderQueueState() {
 
   let text = "";
   if (!S.paused) text = songs.length ? `Очередь закончится примерно ${clockIn(left(songs))}` : "";
+  else if (urgent.length) text = `Очередь остановится после песен, запущенных вручную, примерно ${clockIn(left(running && !stopping ? [running, ...urgent] : urgent))}${waiting ? `. Останется ждать песен: ${waiting}` : ""}`;
   else if (stopping) text = "Останавливаю очередь…";
   else if (running) text = `Очередь остановится после текущей песни, примерно ${clockIn(left([running]))}${waiting ? `. Останется ждать песен: ${waiting}` : ""}`;
   else text = waiting ? `Очередь остановлена. Ждёт песен: ${waiting}, это примерно ${humanTime(left(songs))} работы` : "Очередь остановлена: новые песни будут ждать возобновления";
@@ -997,10 +1087,15 @@ $("#jobList").addEventListener("click", async (e) => {
     audio.currentTime = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * audio.duration;
     return;
   }
-  const d = e.target.closest("[data-dismiss], [data-retry]");
+  const d = e.target.closest("[data-dismiss], [data-retry], [data-now]");
   if (d) {
-    const { dismiss, retry } = d.dataset;
-    try { await (retry ? api(`/jobs/${retry}/retry`, { method: "POST" }) : api(`/jobs/${dismiss}`, { method: "DELETE" })); } catch (err) { alert(err.message); }
+    const { dismiss, retry, now } = d.dataset;
+    queueOrder++;
+    try {
+      await (dismiss ? api(`/jobs/${dismiss}`, { method: "DELETE" }) : api(`/jobs/${retry || now}/${retry ? "retry" : "run-now"}`, { method: "POST" }));
+      if (now) revealJob = now;   // она переехала к текущей
+    } catch (err) { alert(err.message); }
+    queueOrder++;
     pollNow();
   }
 });
@@ -1012,13 +1107,15 @@ function pollNow() { clearTimeout(pollTimer); poll(); }
 async function poll() {
   let busy = false;
   try {
-    const data = await api("/jobs");
+    const order = queueOrder, data = await api("/jobs");
+    if (order !== queueOrder) return pollNow();
+    if (!S.jobs.length) revealJob = (data.jobs.find((j) => j.status === "running") || data.jobs.find((j) => j.status === "queued" || j.unheard.length))?.id;
     S.engine = data.engine;
     const finishedNow = data.jobs.some((j) => j.status === "done" && S.prevJobStatus[j.id] && S.prevJobStatus[j.id] !== "done");
     S.jobs = data.jobs;
     S.paused = data.paused;
     S.jobs.forEach((j) => (S.prevJobStatus[j.id] = j.status));
-    busy = S.jobs.some((j) => j.status === "running" || (j.status === "queued" && !S.paused));
+    busy = S.jobs.some((j) => j.status === "running" || (j.status === "queued" && (!S.paused || j.urgent)));
     if (finishedNow || S.libRev === null || S.jobs.some((j) => (j.track_ids || []).some((id) => !S.trackCache[id]))) await refreshTrackCache();
     if (data.library_revision !== S.libRev) await libraryChanged(data.library_revision);
     syncUnheard();
@@ -1184,10 +1281,9 @@ function renderEngineBadge() {
 const audio = $("#audio");
 let seeking = false;
 
-/* Готовые треки очереди от старых к новым — её плейлист (на экране новые сверху) */
+/* Готовые треки очереди в порядке списка, сверху вниз, — её плейлист */
 function queueTracks() {
-  return S.jobs.flatMap((j) => (j.track_ids || []).map((id) => S.trackCache[id]).filter((t) => t && t.rating !== -1))
-    .sort((a, b) => a.created_at - b.created_at);
+  return S.jobs.flatMap((j) => (j.track_ids || []).map((id) => S.trackCache[id]).filter((t) => t && t.rating !== -1));
 }
 
 /* src = "jobs": играем очередь — её список пересобирается на каждом переходе (треки появляются и удаляются) */
@@ -1223,15 +1319,19 @@ function showProgress() {
   $(".q-time", row).textContent = `${fmtTime(audio.currentTime)} / ${fmtTime(audio.duration)}`;
 }
 
-/* Включает самый старый из непослушанных треков очереди, кроме того, что играл; false — таких нет */
+/* Включает следующий непослушанный трек очереди: ниже играющего, а если там таких нет — сверху; false — все послушаны */
 function playUnheard() {
-  const list = queueTracks(), t = list.find((x) => S.unheard.has(x.id) && x.id !== S.playingId);
+  const list = queueTracks(), at = list.findIndex((t) => t.id === S.playingId);
+  const from = S.queueSrc !== "jobs" ? 0 : at >= 0 ? at + 1 : Math.max(0, S.queueIdx);   // убранный трек: на его месте уже следующий
+  const t = [...list.slice(from), ...list.slice(0, from)].find((x) => S.unheard.has(x.id) && x.id !== S.playingId);
   if (t) playTrack(t, list, "jobs");
   return !!t;
 }
 
-function step(delta) {
-  if (S.queueSrc === "jobs") {
+/* Соседний трек. Очередь ходит по кругу, если переключают вручную (loop) */
+function step(delta, loop = true) {
+  const jobs = S.queueSrc === "jobs";
+  if (jobs) {
     S.queue = queueTracks();
     const k = S.queue.findIndex((t) => t.id === S.playingId);
     if (k >= 0) S.queueIdx = k;
@@ -1239,13 +1339,14 @@ function step(delta) {
   }
   if (!S.queue.length) return;
   let i = S.queueIdx + delta;
+  if (jobs && loop) i = i < 0 ? S.queue.length - 1 : i >= S.queue.length ? 0 : i;
   while (S.queue[i] && !S.trackCache[S.queue[i].id]) i += delta;   // удалённые файлы пропускаем
   if (i >= 0 && i < S.queue.length) playTrack(S.queue[i], S.queue, S.queueSrc);
 }
 $("#pPlay").addEventListener("click", () => { if (audio.src) audio.paused ? audio.play() : audio.pause(); });
 $("#pPrev").addEventListener("click", () => step(-1));
 $("#pNext").addEventListener("click", () => step(1));
-/* Кнопки в шапке очереди: пока играет не очередь — любая запускает её с самого старого непослушанного трека, а если всё послушано — с первого */
+/* Кнопки в шапке очереди: пока играет не очередь — любая запускает её со следующего непослушанного трека, а если всё послушано — с первого */
 $$("[data-qp]").forEach((b) => b.addEventListener("click", () => {
   if (S.queueSrc !== "jobs" || !audio.src || audio.ended) {
     const list = queueTracks();
@@ -1255,7 +1356,7 @@ $$("[data-qp]").forEach((b) => b.addEventListener("click", () => {
 }));
 audio.addEventListener("play", () => { $("#pPlay").textContent = "⏸"; markPlaying(); });
 audio.addEventListener("pause", () => { $("#pPlay").textContent = "▶"; markPlaying(); });
-audio.addEventListener("ended", () => (S.queueSrc === "jobs" && playUnheard()) || step(1));
+audio.addEventListener("ended", () => (S.queueSrc === "jobs" && playUnheard()) || step(1, false));
 audio.addEventListener("seeking", () => { lastPosition = null; });
 audio.addEventListener("loadedmetadata", () => ($("#pDur").textContent = fmtTime(audio.duration)));
 audio.addEventListener("timeupdate", () => {
