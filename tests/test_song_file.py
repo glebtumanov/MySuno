@@ -28,9 +28,14 @@ class ParseTests(unittest.TestCase):
                 "duration_mode": "about", "fade_end": False, "bpm": 92, "keyscale": "A minor", "timesignature": "3",
                 "steps": 20, "seed": 7, "count": 2, "format": "flac", "folder": "Рок/Баллады",
                 "flash_penalty": 1.25, "flash_window": 25, "flash_temperature": 0.9, "flash_top_p": 0.9, "flash_top_k": 50,
-                "flash_language": "ru", "flash_score": True}
+                "flash_language": "ru", "flash_score": True,
+                "score": "X:1\nK:Dm\nD4|", "score_source": "Песня.mp3"}
         self.assertEqual(set(song), set(song_file.KNOWN))
         self.assertEqual(read(song, folders=["Рок/Баллады"]), (song, []))
+
+    def test_broken_score_is_dropped_with_its_source(self):
+        form, notes = read({"title": "а", "score": "до ре ми", "score_source": "a.mp3"})
+        self.assertEqual((form, len(notes)), ({"title": "а"}, 1))
 
     def test_null_means_default(self):
         self.assertEqual(read({"title": "а", "bpm": None, "seed": None, "format": None}), ({"title": "а", "format": None}, []))

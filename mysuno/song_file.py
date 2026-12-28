@@ -12,10 +12,11 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
-from . import files, flash, lyrics, presets
+from . import files, flash, lyrics, presets, score
 
 MAX_CHARS = 100_000
-TEXTS = {"title": 120, "prompt": 2000, "lyrics": 4096, "folder": 400}      # символов
+TEXTS = {"title": 120, "prompt": 2000, "lyrics": 4096, "folder": 400,      # символов
+         "score": score.MAX_CHARS, "score_source": 255}
 # Ползунки формы: (от, до, шаг). Промежуточных значений у них нет
 NUMBERS: dict[str, tuple[float, float, float]] = {
     "duration": (10, flash.MAX_SECONDS, 5), "bpm": (30, 300, 1), "steps": (1, flash.MAX_STEPS, 1),
@@ -71,6 +72,14 @@ def read(text: str, max_duration: float, folders: Iterable[str] = ()) -> tuple[d
                 form[key] = _value(key, value, max_duration, notes)
             except ValueError as exc:
                 notes.append(f"{key}: {exc} — параметр пропущен")
+    if form.get("score"):
+        try:
+            form["score"] = score.clean(form["score"])
+        except ValueError as exc:
+            notes.append(f"score: {exc} — параметр пропущен")
+            del form["score"]
+    if not form.get("score"):
+        form.pop("score_source", None)
     _check_together(form, set(folders), notes)
     return form, notes
 

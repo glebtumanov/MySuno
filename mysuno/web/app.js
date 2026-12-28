@@ -555,10 +555,101 @@ const numOrNull = (id) => {
   return v === "" ? null : Number(v);
 };
 
+/* ===================== «Взять ноты» ===================== */
+/* Ноты лежат в поле #f-score, их можно править; score.source — имя файла, из которого они взяты. info — главное о них,
+   его считает сервер; null — ещё не посчитано или в нотах ошибка (error). */
+const score = { source: "", info: null, error: "", key: "", timer: null, taking: null };
+const scoreText = () => $("#f-score").value.trim();
+
+function setScore(text, source) {
+  stopTaking();
+  $("#f-score").value = text || "";
+  score.source = text ? source || "" : "";
+  score.error = "";
+}
+
+/* Ноты уже не нужны: пользователь отменил, выбрал другой файл или загрузил в форму другую песню */
+function stopTaking() {
+  if (!score.taking) return;
+  score.taking.abort.abort();
+  score.taking = null;
+  api("/notes", { method: "DELETE" }).catch(() => {});
+}
+
+async function takeScore(file) {
+  stopTaking();
+  const taking = score.taking = { name: file.name, abort: new AbortController() };
+  score.error = "";
+  fitForm();
+  let res = null, error = "";
+  try {
+    const answer = await fetch(`/api/notes?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file, signal: taking.abort.signal });
+    const data = await answer.json().catch(() => ({}));
+    if (answer.ok) res = data; else error = typeof data.detail === "string" ? data.detail : answer.statusText;
+  } catch { error = "Нет связи с сервером"; }
+  if (score.taking !== taking) return;   // за это время ноты отменили или заменили
+  score.taking = null;
+  if (res) setScore(res.score, res.source);   // при ошибке прежние ноты остаются
+  score.error = error && `«${file.name}»: ${error}`;
+  fitForm();
+  scheduleUiSave();
+}
+
+/* Показывает, что с нотами; параметры, которые теперь решают они, недоступны */
+function syncScore() {
+  const text = scoreText(), taking = score.taking, hint = $("#f-scoreHint");
+  if (text !== score.key) {
+    Object.assign(score, { key: text, info: null });
+    clearTimeout(score.timer);
+    if (text) score.timer = setTimeout(measureScore, 300);
+    else score.source = "";
+  }
+  const info = score.info, name = $("#f-scoreName");
+  name.classList.toggle("busy", !!taking);
+  name.textContent = name.title = taking ? taking.name : text ? score.source || "Ноты без названия" : "";
+  $("#f-scorePick").textContent = text && !taking ? "Другой файл…" : "Выбрать файл…";
+  const clear = $("#f-scoreClear");
+  clear.hidden = !text && !taking;
+  clear.title = taking ? "Отменить" : "Убрать ноты";
+  $("#f-scoreBox").hidden = !text;
+  for (const el of $$(".score-ruled")) el.inert = !!text;
+  hint.classList.toggle("err", !!score.error && !taking);
+  hint.textContent = taking ? "Записываю мелодию и аккорды — обычно около минуты…"
+    : score.error || (!text ? "Мелодия и аккорды из готовой песни (MP3, FLAC, WAV, OGG) или нот .abc."
+      : !score.info ? "" : [fmtTime(info.seconds), `${info.bpm} BPM`, info.keyscale, info.metre].filter(Boolean).join(" · ")
+        + ". Длину, темп, тональность и размер песни задают ноты."
+        + (S.vocal === "none" || !hasWords($("#f-lyrics").value) ? " Мелодию голоса сыграют инструменты."
+          : info.vocal_notes ? ` Нот в партии голоса: ${info.vocal_notes} — хорошо, если слогов в тексте примерно столько же.` : ""));
+}
+
+async function measureScore() {
+  const key = score.key;
+  let info = null, error = "";
+  try { info = await api("/notes/info", { method: "POST", body: { score: key } }); } catch (err) { error = err.message; }
+  if (key !== score.key) return;
+  Object.assign(score, { info, error });
+  fitForm();
+}
+
+$("#f-scorePick").addEventListener("click", () => $("#f-scoreFile").click());
+$("#f-scoreFile").addEventListener("change", (e) => {
+  const file = e.target.files[0];
+  if (file) takeScore(file);
+  e.target.value = "";                    // тот же файл можно выбрать ещё раз
+});
+$("#f-scoreClear").addEventListener("click", () => {
+  if (score.taking) stopTaking(); else setScore("");
+});
+$("#f-score").addEventListener("input", () => { score.error = ""; });
+
 async function onGenerate(e) {
   e.preventDefault();
   const msg = $("#formMsg");
   msg.className = "form-msg"; msg.textContent = "";
+  if (score.taking) {
+    msg.className = "form-msg err"; msg.textContent = "Подождите: ноты ещё не готовы";
+    return;
+  }
   const body = createFormState();
   saveAdv();   // параметры этой композиции — по умолчанию для следующих
   $("#genBtn").disabled = true;
@@ -604,6 +695,7 @@ function createFormState() {
     ...Object.fromEntries(Object.entries(MODEL_RANGES).map(([k, sel]) => [k, numOrNull(sel)])),
     flash_language: $("#f-flashLang").value,
     flash_score: $("#f-flashScore").checked,
+    score: scoreText(), score_source: scoreText() ? score.source : "",
     steps: numOrNull("#f-steps"),
     seed: numOrNull("#f-seed"),
     bpm: numOrNull("#f-bpm"),
@@ -628,6 +720,7 @@ function applyRequestToForm(req) {
   for (const [k, sel] of Object.entries(MODEL_RANGES)) setOpt(sel, req[k]);
   $("#f-flashLang").value = req.flash_language || "";
   $("#f-flashScore").checked = !!req.flash_score;
+  setScore(req.score, req.score_source);
   setOpt("#f-steps", req.steps); setOpt("#f-seed", req.seed); setOpt("#f-bpm", req.bpm);
   setSeg("#f-format", req.format);
   if (req.folder !== undefined) {
@@ -677,12 +770,17 @@ $("#f-undo").addEventListener("click", () => {
 /* ===== параметры песни в JSON: выгрузка и загрузка (как писать такой файл — docs/song-json.md) ===== */
 $("#f-export").addEventListener("click", () => {
   const { prompt_text, count, ...form } = formSnapshot();   // prompt_text выводится из остального
+  saveText(JSON.stringify({ ...form, count: Number(count) }, null, 2) + "\n", form.title, "json", "application/json");
+});
+
+/* Сохраняет текст файлом «название.расширение» */
+function saveText(text, title, extension, type) {
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([JSON.stringify({ ...form, count: Number(count) }, null, 2) + "\n"], { type: "application/json" }));
-  link.download = `${form.title.replace(/[\\/:*?"<>|\s]+/g, " ").trim() || "Песня"}.json`;
+  link.href = URL.createObjectURL(new Blob([text], { type }));
+  link.download = `${title.replace(/[\\/:*?"<>|\s]+/g, " ").trim() || "Песня"}.${extension}`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10000);
-});
+}
 
 /* Чего в файле нет, то становится значением по умолчанию. Кроме числа композиций, формата и папки: они не о самой
    песне и остаются как в форме */
@@ -749,23 +847,28 @@ const isForeign = (t) => !!t.model && t.model !== MODEL;   // трек преж�
 /* Тот же запрос с тем же seed даёт точную копию. Если копия невозможна, в форму вместо seed идут темп и
    тональность, которые выбрала модель: новые песни выйдут ближе к треку */
 function loadTrack(t) {
-  const req = { ...t.params.request }, ace = (t.params.generation || {}).ace || {}, sung = (t.lyrics || "").trim();
+  const known = !!t.params.request, req = known ? { ...t.params.request } : { prompt: t.prompt };
+  const generation = t.params.generation || {}, ace = generation.ace || {}, sung = (t.lyrics || "").trim();
   // До появления мягкой длительности она была жёстким пределом, конец не обрабатывался, а длинное описание обрезалось
-  const old = req.duration_mode === undefined;
-  const cut = old && (t.caption || "").length > 400, exact = !cut && !isForeign(t);
+  const old = known && req.duration_mode === undefined;
+  const cut = old && (t.caption || "").length > 400, exact = known && !cut && !isForeign(t);
   if (exact) Object.assign(req, { seed: t.seed ?? ace.seed }, old ? { duration_mode: "exact", fade_end: false } : {});
   else Object.assign(req, { seed: null, bpm: posNum(req.bpm) || posNum(ace.bpm), keyscale: realKey(req.keyscale) || realKey(ace.keyscale) });
   if (exact) $("#f-count").value = "1";   // вторая композиция получила бы другой seed
   if (isForeign(t)) req.steps = null;
+  // Ноты сочинила сама модель: песня по ним повторит мелодию, но для точной копии модель должна сочинить их заново
+  const own = !req.score && typeof generation.score === "string" && !!generation.score;
+  if (own) Object.assign(req, { score: generation.score, score_source: t.location.split(/[\\/]/).pop() });
   applyRequestToForm({
     ...req, vocal: req.instrumental ? "none" : req.vocal, keyscale: realKey(req.keyscale),
     lyrics: req.lyrics || (sung.startsWith("[Instrumental]") ? "" : sung),   // текст, который реально спет
   });
   showView("create");
   const facts = [exact ? `seed ${req.seed}` : "", posNum(ace.bpm) ? `BPM ${posNum(ace.bpm)}` : ""].filter(Boolean).join(" · ");
-  $("#f-loaded .lf-text").innerHTML = `<div>Загружены параметры трека «${esc(t.title)}»${facts ? `: ${esc(facts)}` : ""}</div><div>${exact
-    ? "С seed этого трека получится точно он. Чтобы получить новую песню, очистите seed."
-    : `Точно повторить этот трек нельзя: ${isForeign(t) ? "он сделан другой моделью" : "его длинное описание тогда обрезалось, а теперь модель читает его целиком"}. Получатся новые песни в том же духе.`}</div>`;
+  $("#f-loaded .lf-text").innerHTML = `<div>Загружены параметры${req.score ? " и ноты" : ""} трека «${esc(t.title)}»${facts ? `: ${esc(facts)}` : ""}</div><div>${exact && own
+    ? "Песня повторит его мелодию, но прозвучит немного иначе. Точная копия получится, если убрать ноты: модель сочинит их заново с тем же seed. Чтобы получить другую песню на ту же мелодию, очистите seed."
+    : exact ? "С seed этого трека получится точно он. Чтобы получить новую песню, очистите seed."
+    : `Точно повторить этот трек нельзя: ${isForeign(t) ? "он сделан другой моделью" : !known ? "в файле нет его исходных параметров" : "его длинное описание тогда обрезалось, а теперь модель читает его целиком"}. Получатся новые песни в том же духе.`}</div>`;
   $("#f-loaded").hidden = false;
 }
 
@@ -1200,9 +1303,12 @@ function fitForm() {
   if (!S.presets) return;
   hideStaleUndo();
   const mode = $("#f-durMode").value, dur = $("#f-duration"), wordless = S.vocal === "none" || !$("#f-lyrics").value.trim();
-  dur.disabled = mode === "auto";
-  $("#durLabel").textContent = mode === "auto" ? "решит модель" : (mode === "about" ? "около " : "") + fmtTime(dur.value);
-  $("#f-durHint").textContent = mode === "auto" ? `Модель выберет длину по ${wordless ? "описанию" : "тексту"} и структуре песни.`
+  syncScore();
+  const ruled = scoreText() && mode !== "exact";     // длину задают ноты
+  dur.disabled = mode === "auto" || !!ruled;
+  $("#durLabel").textContent = ruled ? (score.info ? `по нотам, ${fmtTime(songSeconds())}` : "по нотам") : mode === "auto" ? "решит модель" : (mode === "about" ? "около " : "") + fmtTime(dur.value);
+  $("#f-durHint").textContent = ruled ? "Песня длится столько, сколько ноты. «Точно» оборвёт её на заданной секунде."
+    : mode === "auto" ? `Модель выберет длину по ${wordless ? "описанию" : "тексту"} и структуре песни.`
     : mode === "exact" ? "Не длиннее указанного: если текст не помещается, часть слов не прозвучит."
       : wordless ? "Пожелание: модель закончит музыку примерно к этому времени."
         : "Пожелание: главное — чтобы прозвучал весь текст, поэтому песня может стать длиннее или короче. Нужна длиннее — добавьте текст или проигрыши.";
@@ -1210,6 +1316,12 @@ function fitForm() {
   const warn = formWarnings(), box = $("#f-warn");
   box.hidden = !warn.length;
   box.innerHTML = warn.map((t) => `<div>⚠ ${esc(t)}</div>`).join("");
+}
+
+/* Длительность будущей песни, с: с нотами её задают они, в пределах лимита из настроек */
+function songSeconds() {
+  const byForm = $("#f-durMode").value === "exact" || !score.info;
+  return byForm ? Number($("#f-duration").value) : Math.min(S.settings.max_duration, score.info.seconds);
 }
 
 const AUTO_STEPS = 16;       // сколько шагов модель делает при «авто»
@@ -1249,7 +1361,7 @@ function humanTime(sec) {
 }
 
 function formWarnings() {
-  const out = [], steps = numOrNull("#f-steps") ?? AUTO_STEPS, duration = Number($("#f-duration").value);
+  const out = [], steps = numOrNull("#f-steps") ?? AUTO_STEPS, duration = songSeconds();
   const count = Number($("#f-count").value), sung = isSung({ lyrics: $("#f-lyrics").value, vocal: S.vocal });
   const total = estimateSeconds({ duration, steps, sung }) * count;
   if (total >= SLOW_SECONDS) {
@@ -1260,7 +1372,11 @@ function formWarnings() {
   }
   if (steps > 32) out.push(`Шагов: ${steps}. Модель рассчитана на ${AUTO_STEPS}: по замерам звук почти не меняется, а ждать дольше`);
   else if (steps < 8) out.push(`Шагов: ${steps}. Модель рассчитана на ${AUTO_STEPS}, при таком числе звук может выйти грубым`);
-  const bpm = numOrNull("#f-bpm");
+  if (score.info) {
+    if (score.info.seconds > duration + 1) out.push(`Ноты длятся ${fmtTime(score.info.seconds)}, а песня — ${fmtTime(duration)}: конец не прозвучит`);
+    if (sung && !score.info.vocal_notes) out.push("В этих нотах нет мелодии для голоса: слова могут не прозвучать");
+  }
+  const bpm = scoreText() ? null : numOrNull("#f-bpm");
   if (bpm && (bpm < 60 || bpm > 180)) out.push(`BPM ${bpm}: модель увереннее держит темп 60–180`);
   if (S.vocal !== "none" && $("#f-prompt").value.trim().length + $("#f-lyrics").value.trim().length > 3800) {
     out.push("Описание и текст песни вместе близки к пределу модели в 4096 символов: генерация может не запуститься");
@@ -1721,7 +1837,7 @@ function lengthText(req, a) {
   const names = { flash_penalty: "штраф за повторы", flash_window: "окно повторов", flash_temperature: "температура музыки", flash_top_p: "top-p",
     flash_top_k: "top-k", flash_language: "язык" };
   const changed = Object.entries(names).filter(([k]) => req[k] != null && req[k] !== "").map(([k, n]) => `${n} ${req[k]}`);
-  if (req.flash_score) changed.push("сначала ноты");
+  if (req.flash_score && !req.score) changed.push("сначала ноты");
   return (len.length ? `<div>Длина: ${esc(len.join(" · "))}</div>` : "") + (changed.length ? `<div>Изменено: ${esc(changed.join(" · "))}</div>` : "");
 }
 
@@ -1731,6 +1847,18 @@ function toggleDetails(row, t) {
   S.openDetails.add(t.id);
   row.appendChild(detailsBox(t));
 }
+
+/* Ноты (ABC), по которым сыграна песня: взятые из файла или сочинённые моделью («Сначала сочинить ноты») */
+function scoreDetails(p) {
+  const score = p.generation && p.generation.score;
+  if (typeof score !== "string" || !score) return "";
+  return `<details class="all-params"><summary>Ноты, по которым сыграна песня (ABC)</summary>
+    <button type="button" class="btn" data-save-score title="Файл .abc открывают нотные редакторы, например EasyABC">Скачать .abc</button>
+    <pre>${esc(score)}</pre></details>`;
+}
+
+/* Модель оставляет заголовок T: пустым — подписываем ноты названием песни */
+const saveScore = (t) => saveText(t.params.generation.score.replace(/^T:[ \t]*$/m, () => `T:${t.title}`) + "\n", t.title, "abc", "text/vnd.abc");
 
 /* Всё это прочитано из самого файла; значения экранируем — файл мог прийти откуда угодно */
 function detailsBox(t) {
@@ -1746,7 +1874,10 @@ function detailsBox(t) {
     ${isForeign(t) ? `<div>Модель: ${esc(t.model)}</div>` : ""}
     ${genText(p)}
     ${t.lyrics ? `<pre>${esc(t.lyrics)}</pre>` : ""}
+    ${p.request?.score_source ? `<div>Ноты взяты из файла: ${esc(p.request.score_source)}</div>` : ""}
+    ${scoreDetails(p)}
     ${t.external ? "" : `<details class="all-params"><summary>Все параметры генерации (хранятся внутри файла)</summary><pre>${esc(JSON.stringify(p, null, 2))}</pre></details>`}`;
+  $("[data-save-score]", div)?.addEventListener("click", () => saveScore(t));
   return div;
 }
 

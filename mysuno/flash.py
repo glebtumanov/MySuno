@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from . import config
+from . import config, score
 
 MODEL = "ace-music-v1-flash"     # под этим именем модель записывается в метаданные трека
 LM_NAME = "flash-2B"
@@ -99,6 +99,10 @@ def request_options(req: dict[str, Any], settings: dict[str, Any]) -> dict[str, 
     for key, name in (("timesignature", "timesignature"), ("flash_language", "language")):
         if req.get(key):
             out[name] = req[key]
+    if req.get("score"):       # темп, тональность, размер и длину задают ноты
+        out.update(score=req["score"], abc=True, bpm=None, keyscale=None, timesignature=None)
+        if out["flexible"]:
+            out["target"] = min(out["max_duration"], round(score.describe(req["score"])["seconds"]))
     return out
 
 
@@ -155,12 +159,13 @@ class Flash:
 
     def generate(self, options: dict[str, Any], out_dir: Path, *, cancelled: threading.Event,
                  progress: Callable[[float, str], None]) -> dict[str, Any]:
-        """Одна песня. Возвращает {"audio": float32 [n, 2], "metadata", "options", "tokens", "cut"}; None в audio — отмена.
+        """Одна песня. Возвращает {"audio": float32 [n, 2], "metadata", "options", "score", "tokens", "cut"}; None в audio — отмена.
 
         flexible в options — длительность лишь пожелание: сначала модель составляет план без неё и так оценивает, сколько
         нужно этому тексту (≈ 2 с), затем fit_duration выбирает длину. Без flexible duration — жёсткий предел.
         target вместе с flexible — длина уже известна, оценка не нужна.
         cut — песня упёрлась в предел длины, а не закончилась сама; natural — оценка модели, с.
+        score — ноты в формате ABC, по которым сыграна песня (только с "abc" в options), иначе None.
         """
         from acemusic.audio_output import committed_pcm
         from acemusic.lm.contract import is_instrumental_lyric
@@ -200,6 +205,7 @@ class Flash:
             watcher.join()
         state = session.state or {}
         result = {"metadata": state.get("metadata") or {}, "options": session.options,
+                  "score": (state.get("abc") or "").strip() or None,
                   "tokens": len(state.get("music_tokens") or ()), "audio": None,
                   "cut": any(e["event"] == "stage_end" and e.get("stage") == "music" and e.get("reason") == "length"
                              for e in session.events)}

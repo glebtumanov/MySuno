@@ -77,6 +77,21 @@
           <div class="genre-line" id="f-genreLine"></div>
         </div>
 
+        <div class="field">
+          <span>Взять ноты <em>(необязательно)</em></span>
+          <div class="score-row">
+            <input type="file" id="f-scoreFile" accept=".mp3,.flac,.wav,.ogg,.oga,.opus,.aiff,.aif,.abc" hidden>
+            <button type="button" class="btn" id="f-scorePick" title="Новая песня повторит мелодию и аккорды из файла, а голос, инструменты и слова будут по этой форме">Выбрать файл…</button>
+            <span class="score-name" id="f-scoreName"></span>
+            <button type="button" class="btn icon" id="f-scoreClear" title="Убрать ноты" aria-label="Убрать ноты" hidden>✕</button>
+          </div>
+          <p class="hint" id="f-scoreHint"></p>
+          <details class="score-box" id="f-scoreBox" hidden>
+            <summary>Посмотреть и поправить ноты (ABC)</summary>
+            <textarea id="f-score" rows="12" maxlength="16000" spellcheck="false" aria-label="Ноты в формате ABC"></textarea>
+          </details>
+        </div>
+
         <div class="field fold" data-fold="moods">
           <button type="button" class="fold-head" aria-expanded="true">
             <span class="fold-chev"></span><b>Настроение</b><span class="fold-sum" id="moodSum"></span>
@@ -131,15 +146,15 @@
               <input type="range" id="f-steps" min="1" max="100" step="1" value="16" list="steps-ticks">
               <datalist id="steps-ticks"><option value="1"></option><option value="25"></option><option value="50"></option><option value="75"></option><option value="100"></option></datalist>
             </div>
-            <div class="adv-item" title="Темп в ударах в минуту">
+            <div class="adv-item score-ruled" title="Темп в ударах в минуту">
               <div class="adv-head">BPM: <b data-val="f-bpm"></b>
                 <label class="auto" title="Темп выберет модель по описанию"><input type="checkbox" id="f-bpm-auto" checked> авто</label></div>
               <input type="range" id="f-bpm" min="30" max="300" step="1" value="120">
             </div>
-            <label title="Тональность песни">Тональность
+            <label class="score-ruled" title="Тональность песни">Тональность
               <select id="f-key"><option value="">Авто</option><option value="C major">C мажор</option><option value="C# major">C# мажор</option><option value="D major">D мажор</option><option value="Eb major">Eb мажор</option><option value="E major">E мажор</option><option value="F major">F мажор</option><option value="F# major">F# мажор</option><option value="G major">G мажор</option><option value="Ab major">Ab мажор</option><option value="A major">A мажор</option><option value="Bb major">Bb мажор</option><option value="B major">B мажор</option><option value="C minor">C минор</option><option value="C# minor">C# минор</option><option value="D minor">D минор</option><option value="Eb minor">Eb минор</option><option value="E minor">E минор</option><option value="F minor">F минор</option><option value="F# minor">F# минор</option><option value="G minor">G минор</option><option value="Ab minor">Ab минор</option><option value="A minor">A минор</option><option value="Bb minor">Bb минор</option><option value="B minor">B минор</option></select>
             </label>
-            <label title="Сколько долей в такте">Размер такта
+            <label class="score-ruled" title="Сколько долей в такте">Размер такта
               <select id="f-meter"><option value="">Авто</option><option value="4">4/4</option><option value="3">3/4 — вальс</option><option value="6">6/8</option><option value="2">2/4 — марш, полька</option></select>
             </label>
             <div class="adv-item" title="Число, от которого зависит случайность генерации. Тот же seed + те же параметры дают тот же трек">
@@ -193,7 +208,7 @@
                   <option value="pt">Португальский</option><option value="pl">Польский</option><option value="ja">Японский</option><option value="ko">Корейский</option><option value="zh">Китайский</option>
                 </select>
               </label>
-              <label class="check inline" title="Перед музыкой модель пишет мелодию и аккорды нотами (ABC) и играет по ним. Немного дольше. В тестах авторов оценки с нотами и без почти одинаковые">
+              <label class="check inline score-ruled" title="Перед музыкой модель пишет мелодию и аккорды нотами (ABC) и играет по ним. Немного дольше. В тестах авторов оценки с нотами и без почти одинаковые">
                 <input type="checkbox" id="f-flashScore"> Сначала сочинить ноты
               </label>
               </div>

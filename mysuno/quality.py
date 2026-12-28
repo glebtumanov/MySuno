@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import threading
+from typing import Callable
 
 import numpy as np
 from loguru import logger
@@ -105,29 +106,78 @@ def whisper_ready() -> bool:
     return isinstance(try_to_load_from_cache(WHISPER_ID, "model.safetensors"), str)
 
 
-def heard(audio: np.ndarray, sr: int, device: str = "cuda", language: str | None = "ru") -> list[tuple[str, float]]:
-    """Все спетые слова песни с их временем, с. Whisper даёт время фраз, внутри фразы слова расставляются равномерно."""
+Phrase = tuple[float, float, list[str]]   # начало и конец, с; слова
+
+WHISPER_RATE = 16000
+WHISPER_WINDOW = 30              # с: столько Whisper слышит за раз
+GAP, GAP_WINDOW = 6, 20  # с: место без слов, которое стоит послушать ещё раз, и какими кусками
+GAP_ROUNDS = 2
+WORD_SECONDS = 1.0       # дольше одно слово почти не тянется: одинокое слово с меткой 0–10 с — тоже пропуск
+
+
+def heard(audio: np.ndarray, sr: int, device: str = "cuda", language: str | None = "ru",
+          enough: Callable[[list[tuple[str, float]]], bool] | None = None) -> list[tuple[str, float]]:
+    """Все спетые слова песни с их временем, с. Whisper даёт время фраз, внутри фразы слова расставляются равномерно.
+
+    После долгого вступления Whisper порой бросает окно на первом же слове, хотя дальше поют. enough решает, хватает ли
+    услышанного; если нет, места без слов слушаются отдельно. Без enough — один проход: лишний ловит и лишние слова.
+    """
     import torch
     import torchaudio
 
-    mono = torchaudio.functional.resample(torch.from_numpy(np.asarray(audio, dtype=np.float32).mean(1)), sr, 16000).numpy()
+    mono = torchaudio.functional.resample(torch.from_numpy(np.asarray(audio, dtype=np.float32).mean(1)), sr, WHISPER_RATE).numpy()
+    length = len(mono) / WHISPER_RATE
+    phrases = _transcribe(mono, _windows([(0.0, length)], WHISPER_WINDOW), device, language)
+    tried: set[tuple[float, float]] = set()
+    for _ in range(GAP_ROUNDS if enough else 0):
+        if enough(_spread(phrases)):
+            break
+        windows = [w for w in _windows(_gaps(phrases, length), GAP_WINDOW) if w not in tried]
+        if not windows:
+            break
+        tried.update(windows)
+        phrases += _transcribe(mono, windows, device, language)
+    return _spread(phrases)
+
+
+def _windows(spans: list[tuple[float, float]], size: float) -> list[tuple[float, float]]:
+    """Отрезки, нарезанные на куски не длиннее size; обрезки до секунды отбрасываются."""
+    return [(at, min(end, at + size)) for begin, end in spans for at in np.arange(begin, end, size).tolist() if min(end, at + size) - at > 1]
+
+
+def _gaps(phrases: list[Phrase], length: float) -> list[tuple[float, float]]:
+    """Места от GAP секунд, где не расслышано ни слова."""
+    gaps, at = [], 0.0
+    for begin, end, words in sorted(phrases) + [(length, length, [])]:
+        if begin - at >= GAP:
+            gaps.append((at, begin))
+        at = max(at, min(end, begin + 1 + WORD_SECONDS * len(words)))
+    return gaps
+
+
+def _spread(phrases: list[Phrase]) -> list[tuple[str, float]]:
+    return [(w, round(begin + (end - begin) * n / len(words), 2)) for begin, end, words in sorted(phrases) for n, w in enumerate(words)]
+
+
+def _transcribe(mono: np.ndarray, windows: list[tuple[float, float]], device: str, language: str | None) -> list[Phrase]:
+    """Фразы, которые Whisper услышал в каждом из окон (начало и конец, с)."""
+    import torch
+
     proc, model, dev = _get_whisper(device)
-    chunk, out = 30 * 16000, []
-    pieces = [(i, mono[i:i + chunk]) for i in range(0, len(mono), chunk) if len(mono) - i > 16000]
-    for k in range(0, len(pieces), 4):
-        group = pieces[k:k + 4]
-        feats = proc([p for _, p in group], sampling_rate=16000, return_tensors="pt")["input_features"].to(dev, dtype=model.dtype)
+    out: list[Phrase] = []
+    for k in range(0, len(windows), 4):
+        group = windows[k:k + 4]
+        pieces = [mono[int(a * WHISPER_RATE):int(b * WHISPER_RATE)] for a, b in group]
+        feats = proc(pieces, sampling_rate=WHISPER_RATE, return_tensors="pt")["input_features"].to(dev, dtype=model.dtype)
         with torch.inference_mode():
             ids = model.generate(input_features=feats, language=language, task="transcribe", return_timestamps=True)
-        for (at, piece), row in zip(group, ids):
-            length = len(piece) / 16000
+        for (start, stop), row in zip(group, ids):
             for phrase in proc.tokenizer.decode(row, output_offsets=True)["offsets"]:
-                if _NOT_SUNG.search(phrase["text"]):
+                words = _words(phrase["text"])
+                if not words or _NOT_SUNG.search(phrase["text"]):
                     continue
                 begin, end = phrase["timestamp"]
-                end = length if end is None else min(end, length)
-                spoken = _words(phrase["text"])
-                out += [(w, round(at / 16000 + begin + (end - begin) * n / len(spoken), 2)) for n, w in enumerate(spoken)]
+                out.append((start + begin, stop if end is None else min(start + end, stop), words))
     return out
 
 

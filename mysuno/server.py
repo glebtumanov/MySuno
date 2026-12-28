@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import threading
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
@@ -13,15 +15,16 @@ from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from pydantic import BaseModel, Field
 
-from . import __version__, caption, config, files, flash, presets, song_file, streaming, translate
+from . import __version__, caption, config, files, flash, notes, presets, score, song_file, streaming, translate
 from . import lyrics as lyrics_tools
-from .engine import get_engine
+from .engine import EngineError, get_engine
 from .hardware import hardware
 from .jobs import JobManager
 from .library import ALL, Watcher, get_library
 
 library = get_library()
 engine = get_engine()
+taker = notes.Taker(engine)
 jobs: JobManager | None = None
 
 
@@ -47,6 +50,7 @@ async def lifespan(_: FastAPI):
     watcher.start()
     yield
     watcher.stop()
+    taker.cancel()
     jobs.close()
 
 
@@ -85,6 +89,8 @@ class GenerateRequest(BaseModel):
     flash_penalty: float | None = Field(None, ge=1, le=2)    # защита от зацикливания: штраф за повтор токена…
     flash_window: int | None = Field(None, ge=0, le=100)     # …среди стольких последних (25 токенов = 1 с)
     flash_score: bool = False                                # сначала написать ноты (ABC), потом музыку
+    score: str = Field("", max_length=score.MAX_CHARS)       # готовые ноты (ABC): играть по ним; пусто — без них
+    score_source: str = Field("", max_length=255)            # имя файла, из которого взяты ноты
     flash_language: str = Field("", pattern="^([a-z]{2,3})?$")   # язык вокала в плане; пусто — по тексту
     format: str | None = Field(None, pattern="^(flac|mp3|wav)$")   # None — из настроек
     title: str = Field("", max_length=120)
@@ -228,6 +234,62 @@ def read_song_file(body: SongFileBody):
     return {"form": form, "notes": notes, "saved": saved}
 
 
+# ------------------------------------------------------------------ ноты
+UPLOAD_LIMIT = 500 * 2**20
+
+
+def _score(text: str) -> str:
+    try:
+        return score.clean(text)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/notes")
+async def take_notes(request: Request, name: str):
+    """Файл (тело запроса) → ноты ABC. Песня записывается на слух около минуты; новый запрос отменяет прежний."""
+    name = Path(name.replace("\\", "/")).name[:255]
+    suffix = Path(name).suffix.lower()
+    if suffix not in notes.EXTENSIONS:
+        raise HTTPException(400, f"Ноты можно взять из файлов {', '.join(e[1:].upper() for e in notes.EXTENSIONS)}")
+    with tempfile.TemporaryDirectory(prefix="upload-", dir=config.TMP_DIR) as tmp:
+        path, size = Path(tmp) / f"source{suffix}", 0
+        with path.open("wb") as f:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > UPLOAD_LIMIT:
+                    raise HTTPException(413, "Файл больше 500 МБ")
+                f.write(chunk)
+        try:
+            result = await run_in_threadpool(taker.take, path)
+        except notes.Cancelled as exc:
+            raise HTTPException(409, "Отменено") from exc
+        except EngineError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except (RuntimeError, OSError) as exc:
+            logger.exception("Не удалось взять ноты из «{}»", name)
+            raise HTTPException(500, str(exc)) from exc
+    return {**result, "source": name}
+
+
+@app.delete("/api/notes")
+def cancel_notes():
+    taker.cancel()
+    return {"ok": True}
+
+
+class ScoreBody(BaseModel):
+    score: str = Field(..., max_length=2 * score.MAX_CHARS)
+
+
+@app.post("/api/notes/info")
+def notes_info(body: ScoreBody):
+    """Длина, темп, тональность нот и сколько нот достанется голосу."""
+    return score.describe(_score(body.score))
+
+
 # ------------------------------------------------------------------ генерация
 @app.post("/api/generate")
 def generate(body: GenerateRequest):
@@ -237,6 +299,13 @@ def generate(body: GenerateRequest):
     if not (body.prompt.strip() or body.genres or body.lyrics.strip()):
         raise HTTPException(400, "Опишите музыку, выберите жанр или введите текст песни")
     request = body.model_dump()
+    if body.score.strip():
+        request.update(score=_score(body.score), bpm=None, keyscale="", timesignature=None)   # их задают ноты
+        if body.duration_mode != "exact":      # длину задают ноты; по ней же считается время очереди
+            seconds = score.describe(request["score"])["seconds"]
+            request["duration"] = max(10, min(settings["max_duration"], round(seconds)))
+    else:
+        request["score"] = request["score_source"] = ""
     warnings = presets.check_conflicts(body.genres, body.moods)
     if body.lyrics.strip():
         request["lyrics"], lyric_warnings = lyrics_tools.normalize(body.lyrics)

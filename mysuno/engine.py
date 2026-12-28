@@ -1,6 +1,7 @@
 """Движок: загрузка ACE Music V1 Flash, генерация и проверка песен."""
 from __future__ import annotations
 
+import contextlib
 import os
 import random
 import re
@@ -8,14 +9,14 @@ import shutil
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import numpy as np
 from loguru import logger
 
 from . import caption as captions
-from . import config, ending, flash, flash_wsl, quality, sung
-from .hardware import hardware
+from . import config, ending, flash, flash_wsl, quality, score, sung
+from .hardware import free_vram_gb, hardware
 
 ProgressCb = Callable[[float, str], None]
 
@@ -94,6 +95,21 @@ class Engine:
             self._lock.release()
             return False
         return True
+
+    @contextlib.contextmanager
+    def room(self, gb: float) -> Iterator[None]:
+        """Место в видеопамяти для другой модели. Не хватает — эта выгружается и вернётся со следующей песней."""
+        if self.state == "ready" and free_vram_gb() >= gb:
+            yield                # помещаются обе: песня, если она сейчас создаётся, не прерывается
+            return
+        if not self._lock.acquire(blocking=False):
+            raise EngineError("Видеопамять занята: модель загружается или создаёт песню. Попробуйте, когда она закончит")
+        try:
+            if free_vram_gb() < gb:
+                self.unload(reset_safe=False)
+            yield
+        finally:
+            self._lock.release()
 
     def unload(self, reset_safe: bool = True) -> None:
         with self._lock:
@@ -238,6 +254,8 @@ class Engine:
             retries = MAX_NOISE_RETRIES if req.get("guard", True) and not fixed_seed else 0
             song = {"caption": caption, "lyrics": lyrics, **flash.request_options(req, settings),
                     "seed": int(seed) % 2**32 if fixed_seed else random.randrange(2**32)}
+            if instrumental and song.get("score"):
+                song["score"] = score.instrumental(song["score"])
             out_dir.mkdir(parents=True, exist_ok=True)
             work = out_dir / "session"
 
@@ -277,7 +295,7 @@ class Engine:
         """Доводит конец песни: (звук, сведения о концовке). result обновляется, если песня пересчитана с другой длиной."""
         fade, words = bool(req.get("fade_end", True)), {}
         audio = result["audio"]
-        if song["flexible"] and not instrumental:
+        if song["flexible"] and not instrumental and not song.get("score"):   # с нотами длина уже верная
             again, audio, words = self._finish_words(result, song, work, progress, trim=fade)
             if again is not result:
                 result.update(again, natural=result["natural"])
@@ -300,8 +318,12 @@ class Engine:
             return result, audio, info
         language = "ru" if re.search("[а-яё]", lyrics, re.IGNORECASE) else None
 
+        def complete(heard: sung.Heard) -> bool:
+            state = sung.follow(lyrics, heard)
+            return state is not None and state.complete
+
         def listen(sound: np.ndarray) -> sung.Sung | None:
-            return sung.follow(lyrics, quality.heard(sound, RATE, device=_whisper_device(), language=language))
+            return sung.follow(lyrics, quality.heard(sound, RATE, device=_whisper_device(), language=language, enough=complete))
 
         try:
             progress(0.97, "Проверяю, допет ли текст…")
@@ -337,7 +359,7 @@ class Engine:
         """Описание готовой песни: файл и всё, что с ним было при генерации."""
         plan, used = result["metadata"], result["options"]
         ace = {
-            **{k: v for k, v in used.items() if k not in ("sampling", "max_duration", "steps")},
+            **{k: v for k, v in used.items() if k not in ("sampling", "max_duration", "steps", "score")},
             "music_sampling": (used.get("sampling") or {}).get("music"),
             # пожелание, оценка модели по тексту, длина в плане; конец: оборван ли, затухание
             "duration": plan.get("duration"), "duration_wanted": req.get("duration"),
@@ -345,8 +367,11 @@ class Engine:
             "inference_steps": used.get("steps"), "loops": self.plan["flash_loops"], "engine": self.plan["flash_engine"],
             **{k: plan.get(k) for k in ("bpm", "keyscale", "timesignature")},
         }
+        generation = {"ace": ace, "lm_metadata": plan, "settings": settings}
+        if result.get("score"):
+            generation["score"] = result["score"]   # ноты (ABC), по которым сыграна песня
         return {"path": str(path), "seed": used.get("seed"), "duration": round(len(audio) / RATE, 2),
-                "generation": _jsonable({"ace": ace, "lm_metadata": plan, "settings": settings})}
+                "generation": _jsonable(generation)}
 
 
 def _defect(audio: np.ndarray, allow_static: bool = False) -> str | None:
@@ -369,13 +394,7 @@ def _defect(audio: np.ndarray, allow_static: bool = False) -> str | None:
 
 def _whisper_device() -> str:
     """Whisper (~1.7 ГБ) — на GPU, если есть запас; иначе на CPU."""
-    import torch
-
-    try:
-        free = torch.cuda.mem_get_info()[0] if torch.cuda.is_available() else 0
-    except RuntimeError:
-        free = 0
-    return "cuda" if free > WHISPER_VRAM_GB * 2**30 else "cpu"
+    return "cuda" if free_vram_gb() > WHISPER_VRAM_GB else "cpu"
 
 
 _SKIP = object()

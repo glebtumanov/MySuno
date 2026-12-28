@@ -97,6 +97,19 @@ main { width: 100%; padding: 20px 24px 110px; }  /* на всю ширину о�
 /* ---------- формы ---------- */
 .field { display: block; margin-bottom: 16px; }
 .field > span { display: block; margin-bottom: 6px; font-weight: 600; font-size: 14px; }
+/* «Взять ноты»: имя файла-источника рядом с кнопкой, сами ноты свёрнуты */
+.score-row { display: flex; align-items: center; gap: 10px; }
+.score-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.score-name.busy::before {
+  content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 8px; vertical-align: -1px;
+  border: 2px solid var(--accent-2); border-right-color: transparent; border-radius: 50%; animation: score-spin 1s linear infinite;
+}
+@keyframes score-spin { to { transform: rotate(360deg); } }
+.hint.err { color: var(--bad); }
+.score-box { margin-top: 8px; }
+.score-box summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.score-box textarea { margin-top: 6px; font: 12px/1.45 ui-monospace, Consolas, monospace; }
+.score-ruled[inert] { opacity: .4; }     /* это решают ноты */
 /* название и папка в одной строке; если подпись переносится, поля всё равно стоят вровень */
 .title-row { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(136px, 1fr); gap: 12px; align-items: end; }
 .title-row input, .title-row select { height: 42px; }
@@ -309,6 +322,7 @@ details:not([open]) > summary::before { transform: none; }
 .track-details pre { max-height: 260px; overflow: auto; white-space: pre-wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin: 6px 0; color: var(--text); font: inherit; }
 .track-details .all-params summary { cursor: pointer; color: var(--muted); margin-top: 6px; }
 .track-details .all-params pre { font: 12px/1.45 ui-monospace, Consolas, monospace; max-height: 360px; }
+.track-details .all-params .btn { margin-top: 6px; }
 .badge { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 99px; margin-left: 6px;
   background: rgba(124,92,255,.18); color: var(--accent-2); vertical-align: 1px; }
 .badge.warn { color: var(--warn); }

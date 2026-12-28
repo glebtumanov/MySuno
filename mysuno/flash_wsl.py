@@ -32,16 +32,17 @@ class HostDied(RuntimeError):
     """Процесс в WSL2 не запустился или завершился сам: модели надо загружать заново."""
 
 
-def _marker() -> dict[str, str] | None:
+def read_marker(path: Path) -> dict[str, str] | None:
+    """Где в WSL2 лежит окружение; None — метки нет или она испорчена."""
     try:
-        data = json.loads(MARKER.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
         return data if data.get("distro") and data.get("home") else None
     except (OSError, ValueError, AttributeError):
         return None
 
 
 def installed() -> bool:
-    return os.name == "nt" and _marker() is not None and shutil.which("wsl.exe") is not None
+    return os.name == "nt" and read_marker(MARKER) is not None and shutil.which("wsl.exe") is not None
 
 
 def linux_path(path: Path | str) -> str:
@@ -55,7 +56,7 @@ def linux_path(path: Path | str) -> str:
 
 class FlashWsl:
     def __init__(self, *, low_vram: bool = True, loops: int = 2) -> None:
-        marker = _marker()
+        marker = read_marker(MARKER)
         if marker is None:
             raise HostDied("Flash для WSL2 не установлена: запустите setup.ps1 -FlashWsl")
         logs = config.DATA / "logs" / "flash-wsl"

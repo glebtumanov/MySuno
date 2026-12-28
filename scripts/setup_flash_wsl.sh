@@ -6,21 +6,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOME_DIR="$HOME/mysuno-flash"
 REVISION="$1"
-mkdir -p "$HOME_DIR/dl" "$HOME_DIR/models" "$HOME_DIR/cache"
+mkdir -p "$HOME_DIR/models" "$HOME_DIR/cache"
 cd "$HOME_DIR"
 
-if [ ! -x uv ]; then   # from the PyPI wheel, checksum verified
-    read -r URL SHA < <(python3 -I - <<'P'
-import json, urllib.request
-d = json.load(urllib.request.urlopen("https://pypi.org/pypi/uv/json", timeout=30))
-print(next(u["url"] + " " + u["digests"]["sha256"] for u in d["urls"] if "manylinux" in u["filename"] and "x86_64" in u["filename"]))
-P
-)
-    curl -fsSL -o dl/uv.whl "$URL"
-    echo "$SHA  dl/uv.whl" | sha256sum -c -
-    python3 -I -c "import zipfile; z = zipfile.ZipFile('dl/uv.whl'); open('uv', 'wb').write(z.read(next(n for n in z.namelist() if n.endswith('/uv'))))"
-    chmod +x uv
-fi
+. "$ROOT/scripts/wsl_uv.sh"
 [ -x .venv/bin/python ] || ./uv venv --python /usr/bin/python3 .venv
 ./uv pip install --python .venv/bin/python --only-binary :all: -r <(tr -d '\r' < "$ROOT/requirements/flash-wsl.lock")
 

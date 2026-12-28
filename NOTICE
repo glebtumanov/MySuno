@@ -24,4 +24,8 @@ setup.ps1 also downloads these components. They are not part of this repository 
   openai/whisper-large-v3-turbo           MIT                  https://huggingface.co/openai/whisper-large-v3-turbo
   mutagen (tags inside audio files)       GPL-2.0-or-later     https://github.com/quodlibet/mutagen
 
+Taking notes from a recording is optional and uses these model weights, which setup.ps1 -Notes downloads:
+
+  m-a-p/SheetSage2, m-a-p/MERT-v2-FullSong  CC-BY-NC-4.0       https://huggingface.co/m-a-p/SheetSage2
+
 Other Python packages are listed in requirements/; each has its own license.

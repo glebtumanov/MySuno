@@ -1,12 +1,14 @@
 # MySuno bootstrap (idempotent, no admin rights needed).
-# Usage:  powershell -ExecutionPolicy Bypass -File setup.ps1 [-SkipModels] [-FlashWsl]
+# Usage:  powershell -ExecutionPolicy Bypass -File setup.ps1 [-SkipModels] [-FlashWsl] [-Notes]
 #   Installs Python, the libraries, ACE Music V1 Flash and its weights: ~15 GB of downloads.
 #   The weights are under the ACE Music v1 Flash Community License: read licenses\ACE-Music-v1-Flash-LICENSE.txt.
 #   -SkipModels  install everything except the weights.
 #   -FlashWsl    also run Flash in WSL2 (vLLM + Triton, about twice as fast; ~7 GB of downloads). Needs
 #                WSL2 with Ubuntu 24.04:  wsl --install -d Ubuntu-24.04  (as administrator, then restart).
+#   -Notes       also install SheetSage2, which writes down the notes of a recording (~6 GB of downloads). Needs the same
+#                WSL2. Its weights are under CC BY-NC 4.0: non-commercial use only.
 # Re-running it after an update brings the libraries to the versions in requirements\*.lock.
-param([switch]$SkipModels, [switch]$FlashWsl)
+param([switch]$SkipModels, [switch]$FlashWsl, [switch]$Notes)
 $ErrorActionPreference = "Stop"
 $Root     = $PSScriptRoot
 $PyHome   = Join-Path $Root "python"
@@ -14,6 +16,9 @@ $FlashDir = Join-Path $Root "vendor\ACE-Music-V1-Flash"
 # Upstream sources and weights are pinned: these are the revisions MySuno was tested with.
 $FlashCommit = "afebd8e1a46378b3cf661849b1fb47bd37fe2d14"
 $FlashModel  = "24af681c6be59f85cca8213a898de2e0b854ea04"
+$NotesModels = [ordered]@{ "SheetSage2"       = "fc5537d158e6045d5f45b3410c831fce638ca4c1"
+                           "MERT-v2-FullSong" = "ef3b0e441d17b9f6ecd3b031d8d6d2d8f25fc683" }
+$Distro = "Ubuntu-24.04"
 
 function Get-Source($Repo, $Commit, $Target) {   # zip from GitHub; git is not required
     $vendor = Join-Path $Root "vendor"
@@ -33,6 +38,17 @@ function Install-Environment($Dir, $Lock) {   # exact set of packages from requi
     }
     uv pip sync --python $py --index-strategy unsafe-best-match (Join-Path $Root "requirements\$Lock")
     if ($LASTEXITCODE -ne 0) { throw "installing requirements\$Lock failed" }
+}
+
+function Assert-Wsl {
+    $env:WSL_UTF8 = "1"
+    if (-not ((wsl.exe -l -q) -contains $Distro)) { throw "WSL2 with $Distro is missing. Run as administrator: wsl --install -d $Distro" }
+}
+
+function Invoke-WslScript($Name, $Arguments) {   # scripts\*.sh
+    $unix = (wsl.exe -d $Distro --exec wslpath -a ($Root -replace '\\', '/')).Trim()
+    wsl.exe -d $Distro --exec bash "$unix/scripts/$Name" @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "scripts\$Name failed in WSL2" }
 }
 
 function Refresh-Path {
@@ -93,17 +109,33 @@ if (-not $SkipModels) {
 
 # Optional: the same Flash in WSL2, where vLLM and Triton are available
 if ($FlashWsl) {
-    $distro = "Ubuntu-24.04"
-    $env:WSL_UTF8 = "1"
     if (-not (Test-Path "$FlashDir\models\dit\weights.safetensors")) { throw "Flash weights are missing. Run setup.ps1 without -SkipModels" }
-    if (-not ((wsl.exe -l -q) -contains $distro)) { throw "WSL2 with $distro is missing. Run as administrator: wsl --install -d $distro" }
-    Write-Host "[FlashWsl] Installing a C compiler in $distro (Triton builds its kernels with it) ..."
-    wsl.exe -d $distro -u root --exec sh -c "apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends gcc libc6-dev python3-dev curl"
-    if ($LASTEXITCODE -ne 0) { throw "installing gcc in $distro failed" }
+    Assert-Wsl
+    Write-Host "[FlashWsl] Installing a C compiler in $Distro (Triton builds its kernels with it) ..."
+    wsl.exe -d $Distro -u root --exec sh -c "apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends gcc libc6-dev python3-dev curl"
+    if ($LASTEXITCODE -ne 0) { throw "installing gcc in $Distro failed" }
     Write-Host "[FlashWsl] Installing vLLM, Triton and the INT8 language model ..."
-    $unix = (wsl.exe -d $distro --exec wslpath -a ($Root -replace '\\', '/')).Trim()
-    wsl.exe -d $distro --exec bash "$unix/scripts/setup_flash_wsl.sh" $FlashModel
-    if ($LASTEXITCODE -ne 0) { throw "installing Flash in WSL2 failed" }
+    Invoke-WslScript "setup_flash_wsl.sh" @($FlashModel)
+}
+
+# Optional: SheetSage2 for the "take notes from a file" field
+if ($Notes) {
+    Assert-Wsl
+    if (-not $SkipModels) {
+        Write-Host "SheetSage2 and MERT-v2-FullSong by M-A-P (https://huggingface.co/m-a-p) are under CC BY-NC 4.0."
+        Write-Host "By downloading them you accept this license: non-commercial use only."
+        Write-Host "[Notes] Downloading SheetSage2 weights (~2.8 GB, resumable) ..."
+        $code = "import sys; from huggingface_hub import snapshot_download as d; " +
+                "d('m-a-p/' + sys.argv[1], revision=sys.argv[2], local_dir=sys.argv[3], " +
+                "allow_patterns=['*.json', '*.py', 'model.safetensors', 'LICENSE', '*.md', 'requirements.txt'], " +
+                "ignore_patterns=['*/*', 'benchmark*'])"
+        foreach ($model in $NotesModels.Keys) {
+            & "$Root\.venv\Scripts\python.exe" -c $code $model $NotesModels[$model] "$Root\data\sheetsage2\$model"
+            if ($LASTEXITCODE -ne 0) { throw "$model download failed (is Hugging Face reachable? try a VPN)" }
+        }
+    }
+    Write-Host "[Notes] Installing SheetSage2 libraries in $Distro (~3 GB) ..."
+    Invoke-WslScript "setup_notes_wsl.sh" @()
 }
 
 Write-Host "`nDone. Start the app with run.bat"

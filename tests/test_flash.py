@@ -210,6 +210,28 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual(result["track"]["generation"]["ace"]["duration_natural"], 5.0)
         json.dumps(result)
 
+    def test_score_is_kept_with_the_song(self):
+        model = FakeFlash(tone())
+        self.assertNotIn("score", self.run_song(model)["track"]["generation"])
+        plain = model.generate
+        model.generate = lambda *a, **k: {**plain(*a, **k), "score": "X:1\nK:Dm\nD4|"}
+        result = self.run_song(model, flash_score=True)
+        self.assertTrue(model.asked[-1]["abc"])
+        self.assertEqual(result["track"]["generation"]["score"], "X:1\nK:Dm\nD4|")
+
+    def test_given_score_rules_the_song(self):
+        """Длина — по нотам, темп и тональность формы не мешают, без слов мелодию голоса играют инструменты."""
+        notes = "X:1\nM:4/4\nL:1/4\nQ:1/4=60\nV: Vocal\nV: Ins\nK:C\nV: Vocal\n\"C\"CDEF|GABc|\nV: Ins\nZ2|"
+        model = FakeFlash(tone())
+        self.run_song(model, score=notes, bpm=90, keyscale="D minor", timesignature="3", duration=200)
+        asked = model.asked[0]
+        self.assertEqual((asked["target"], asked["abc"], asked["bpm"], asked["keyscale"], asked["timesignature"]), (8, True, None, None, None))
+        self.assertIn('V: Vocal\n"C"zzzz|zzzz|\nV: Ins\nCDEF|GABc|', asked["score"])
+        result = self.run_song(model, score=notes, lyrics="Дождь стучит по крыше", duration_mode="exact", duration=30)
+        self.assertEqual((model.asked[1]["score"], model.asked[1]["duration"]), (notes, 30))
+        self.assertNotIn("target", model.asked[1])
+        self.assertNotIn("score", result["track"]["generation"]["ace"])
+
     def test_noise_is_rendered_again_with_the_new_seed(self):
         noise = np.random.default_rng(0).normal(0, .2, (48000 * 5, 2)).astype(np.float32)
         model = FakeFlash(noise, tone())
